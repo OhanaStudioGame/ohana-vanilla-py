@@ -6,10 +6,21 @@ port = 3309
 user = "mangos"
 password = "CHANGE_ME"
 realmd = "realmd"          # base des comptes (la base commune Vanilla/TBC/WotLK)
+world = "classicmangos"    # base du monde de CMaNGOS Classic (lue seulement : points de depart, PNJ...)
 
 [auth]
 bind = "0.0.0.0"
 port = 3724                # port du client WoW : arretez le realmd de CMaNGOS avant de lancer celui-ci
+
+[world]
+bind = "0.0.0.0"
+port = 8095                # port du royaume Python (mangosd utilise 8085-8087)
+realm_id = 4               # id dans realmlist (1 Vanilla, 2 TBC, 3 WotLK sont deja pris)
+realm_name = "Ohana Python"
+address = "127.0.0.1"
+icon = 0                   # 0 normal, 1 JcJ, 6 JdR, 8 JdR-JcJ
+timezone = 1
+characters_db = "data/characters.sqlite"
 
 [log]
 level = "INFO"             # DEBUG pour voir chaque connexion

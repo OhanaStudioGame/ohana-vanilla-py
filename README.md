@@ -11,7 +11,7 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | Étape | Contenu | État |
 |---|---|---|
 | 1 | Serveur d'authentification : SRP6, liste des royaumes | ✅ |
-| 2 | Serveur de monde : chiffrement des en-têtes, écran des personnages, création | à venir |
+| 2 | Serveur de monde : chiffrement des en-têtes, écran des personnages, création | ✅ |
 | 3 | Entrée dans le monde (`SMSG_UPDATE_OBJECT`) | à venir |
 | 4 | Déplacements, chat, plusieurs joueurs | à venir |
 | 5 | PNJ depuis la base, commandes MJ, téléportation… | à venir |
@@ -38,6 +38,16 @@ parce que ce ne sont pas des royaumes Vanilla.
 Python enregistre la clé de session exactement comme le realmd de CMaNGOS, donc mangosd t'accepte.
 C'est la preuve que notre SRP6 est correct.
 
+## Lancer le serveur de monde
+
+1. Lance `Lancer world.bat`, ou `python -m ohana.world`. Le serveur ajoute lui-même le royaume
+   **« Ohana Python »** (id 4, port 8095) dans `realmlist`, et le marque hors ligne quand on l'arrête.
+2. Dans le jeu, choisis ce royaume. Tu peux créer, afficher et supprimer des personnages.
+
+Les personnages sont enregistrés dans `data/characters.sqlite`, un simple fichier SQLite.
+Les points de départ sont lus dans la base du monde de CMaNGOS (`classicmangos.playercreateinfo`).
+Le bouton « Entrer dans le monde » sera traité à l'étape 3.
+
 ## Outils
 
 ```
@@ -45,6 +55,7 @@ python tools/account.py create NOM MOTDEPASSE [--gm 3]   # crée un compte
 python tools/account.py password NOM NOUVEAU             # change le mot de passe
 python tools/account.py check NOM MOTDEPASSE             # vérifie un mot de passe
 python tests/fake_client.py NOM MOTDEPASSE               # faux client : se connecte sans lancer le jeu
+python tests/fake_world_client.py NOM MOTDEPASSE         # faux client : authentification + monde + liste des personnages
 python -m unittest discover tests                        # tests automatiques
 ```
 
@@ -62,6 +73,14 @@ ohana/
     opcodes.py         codes du protocole d'authentification
     server.py          le serveur (challenge, preuve, liste des royaumes)
     __main__.py        point d'entrée : python -m ohana.auth
+  world/
+    opcodes.py         les 827 opcodes du client 1.12 (générés depuis CMaNGOS)
+    crypt.py           chiffrement des en-têtes de paquets
+    addons.py          réponse à la liste des addons (SMSG_ADDON_INFO)
+    characters.py      base des personnages (SQLite)
+    session.py         une connexion : poignée de main, écran des personnages
+    server.py          le serveur, son inscription dans realmlist
+    __main__.py        point d'entrée : python -m ohana.world
 tools/account.py       gestion des comptes
 tests/                 tests SRP6 + faux client
 ```
@@ -89,3 +108,30 @@ les en-têtes des paquets.
 - les grands nombres circulent en little-endian ;
 - s, A et B sont hachés sur 32 octets, et K sur 40, même quand le nombre est plus petit ;
 - `sessionkey` est enregistré en hexadécimal « à l'envers », sur 80 caractères (format OpenSSL de CMaNGOS).
+
+## Notes de cours : le serveur de monde
+
+**Format d'un paquet.**
+- Du client vers le serveur : `[taille : 2 octets big-endian][opcode : 4 octets][contenu]`.
+- Du serveur vers le client : `[taille : 2 octets big-endian][opcode : 2 octets][contenu]`.
+
+La taille compte l'opcode et le contenu. C'est le seul endroit du protocole en big-endian.
+
+**Poignée de main.**
+1. Le serveur envoie `SMSG_AUTH_CHALLENGE`, une graine aléatoire de 4 octets, en clair.
+2. Le client répond `CMSG_AUTH_SESSION` avec son build, son compte, sa propre graine et
+   `SHA1(compte | 0 | graine client | graine serveur | K)`, suivis de la liste de ses addons compressée avec zlib.
+3. Le serveur relit K dans `account.sessionkey` (là où l'étape 1 l'a enregistrée), refait le SHA1
+   et compare. S'ils sont identiques, le client prouve qu'il vient bien de s'authentifier, sans jamais renvoyer K.
+4. À partir de là, **seuls les en-têtes sont chiffrés** : 6 octets dans le sens client → serveur,
+   4 dans l'autre. Le contenu des paquets reste en clair (voir `crypt.py`).
+
+**Écran des personnages.**
+| Paquet | Contenu |
+|---|---|
+| `CMSG_CHAR_ENUM` → `SMSG_CHAR_ENUM` | pour chaque personnage : guid, nom, race, classe, apparence, niveau, position, 20 emplacements d'équipement visibles |
+| `CMSG_CHAR_CREATE` → `SMSG_CHAR_CREATE` | nom, race, classe, sexe, apparence → un code (`0x2E` = succès, `0x31` = nom déjà pris…) |
+| `CMSG_CHAR_DELETE` → `SMSG_CHAR_DELETE` | guid → `0x39` = succès |
+| `CMSG_PING` → `SMSG_PONG` | toutes les 30 secondes, pour la latence |
+
+Petite astuce : à la première connexion, le niveau est envoyé à 0. C'est ce qui déclenche la cinématique d'introduction de la race.
