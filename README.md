@@ -13,7 +13,7 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 1 | Serveur d'authentification : SRP6, liste des royaumes | ✅ |
 | 2 | Serveur de monde : chiffrement des en-têtes, écran des personnages, création | ✅ |
 | 3 | Entrée dans le monde (`SMSG_UPDATE_OBJECT`) | ✅ |
-| 4 | Déplacements, chat, plusieurs joueurs | à venir |
+| 4 | Déplacements, chat, plusieurs joueurs | ✅ |
 | 5 | PNJ depuis la base, commandes MJ, téléportation… | à venir |
 
 ## Installation
@@ -49,6 +49,9 @@ Les points de départ sont lus dans la base du monde de CMaNGOS (`classicmangos.
 « Entrer dans le jeu » fait apparaître ton personnage à son point de départ, avec ses sorts et sa barre
 d'action de départ. La cinématique de la race se lance à la première connexion. La position est
 sauvegardée quand tu quittes le jeu.
+
+**À plusieurs :** lance deux clients avec deux comptes (`python tools/account.py create NOM MOTDEPASSE`).
+Les joueurs à moins de 100 mètres se voient bouger, s'asseoir et discuter. Commandes en jeu : `.aide`, `.gps`, `.qui`.
 
 Le serveur lit aussi les DBC extraits par CMaNGOS (`dbc_path` dans `config.toml`) pour les races,
 les classes et les modèles 3D.
@@ -88,6 +91,8 @@ ohana/
     update_fields.py   numéros des champs de mise à jour (vie, niveau, modèle…)
     update.py          construction de SMSG_UPDATE_OBJECT
     player.py          les champs d'un joueur
+    world.py           le monde partagé : qui est en jeu, qui voit qui
+    chat.py            /dire, /crier, /e, /chuchoter et les commandes (.aide, .gps, .qui)
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -172,3 +177,23 @@ suivi des seuls octets non nuls : le GUID 1 tient en 2 octets au lieu de 8.
 
 **Les DBC.** Ce sont les tables du client (`ChrRaces.dbc`, `CreatureDisplayInfo.dbc`…). Le format
 est simple : un en-tête de 20 octets, des enregistrements de taille fixe et un bloc de chaînes (voir `dbc.py`).
+
+## Notes de cours : le multijoueur
+
+**La visibilité.** Chaque session garde la liste des joueurs qu'elle « voit », c'est-à-dire ceux de la même carte
+à moins de 100 mètres (`visibility_distance`). Quand deux joueurs se rapprochent, chacun reçoit le
+`SMSG_UPDATE_OBJECT` de l'autre, cette fois sans `UPDATEFLAG_SELF` et sans ses champs privés. Quand ils
+s'éloignent, chacun reçoit `SMSG_DESTROY_OBJECT`. CMaNGOS découpe le monde en cellules pour aller vite ;
+ici on compare toutes les distances, ce qui suffit pour quelques joueurs.
+
+**Le relais des déplacements.** Le client envoie `MSG_MOVE_START_FORWARD`, `MSG_MOVE_JUMP`,
+`MSG_MOVE_HEARTBEAT` (toutes les 500 ms en mouvement)… Le serveur met à jour la position et renvoie
+**le même paquet** aux joueurs qui te voient, précédé de ton GUID compacté. C'est le client de chaque
+joueur qui anime ton personnage entre deux paquets.
+
+**Les mises à jour de valeurs.** Quand tu t'assieds, un seul champ change : l'octet 0 de
+`UNIT_FIELD_BYTES_1`. Le serveur envoie un bloc `UPDATETYPE_VALUES` avec un masque qui ne contient
+que ce champ. Le même mécanisme servira pour la vie en combat, l'expérience, le niveau…
+
+**La discussion.** `SMSG_MESSAGECHAT` porte la langue. Un Orc qui parle orcien apparaît en
+charabia chez un Humain : c'est le client qui brouille le texte, pas le serveur.

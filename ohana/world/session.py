@@ -23,13 +23,14 @@ import unicodedata
 
 from ..auth import srp6
 from ..shared.bytebuf import PacketReader, PacketWriter
+from . import chat
 from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
 from .player import Player, build_player_values
 from .update import (UPDATEFLAG_ALL, UPDATEFLAG_HAS_POSITION, UPDATEFLAG_LIVING, UPDATEFLAG_SELF,
-                     create_object_packet)
-from .update_fields import TYPEID_PLAYER
+                     create_object_packet, pack_guid, values_update_packet)
+from .update_fields import TYPEID_PLAYER, UNIT_FIELD_BYTES_1
 
 log = logging.getLogger("world")
 
@@ -93,6 +94,9 @@ class WorldSession:
         self.account = ""
         self.gmlevel = 0
         self.player: Player | None = None
+        self.visible: set[int] = set()              # guids des joueurs que je vois
+        self.opcode = 0                             # opcode du paquet en cours de traitement
+        self._last_vis_check = (0.0, None)
         self.handlers = {
             Opcode.CMSG_PING: self.handle_ping,
             Opcode.CMSG_CHAR_ENUM: self.handle_char_enum,
@@ -103,6 +107,8 @@ class WorldSession:
             Opcode.CMSG_QUERY_TIME: self.handle_query_time,
             Opcode.CMSG_ZONEUPDATE: self.handle_zone_update,
             Opcode.CMSG_LOGOUT_REQUEST: self.handle_logout_request,
+            Opcode.CMSG_MESSAGECHAT: lambda p: chat.handle_messagechat(self, p),
+            Opcode.CMSG_STANDSTATECHANGE: self.handle_standstate,
         }
         # Tous les MSG_MOVE_* envoyes par le client ont le meme contenu : on suit la position du joueur
         for op in Opcode:
@@ -111,12 +117,20 @@ class WorldSession:
 
     # ------------------------------------------------------------------ reseau
     async def send(self, opcode: int, payload: bytes = b""):
+        if self.writer.is_closing():
+            return
         header = bytearray(struct.pack(">H", len(payload) + 2) + struct.pack("<H", opcode))
         if self.crypt:
             self.crypt.encrypt(header)
+        # chiffrement + ecriture sans "await" entre les deux : l'ordre des en-tetes est garanti
+        # meme quand plusieurs joueurs envoient des paquets a cette session en meme temps
         self.writer.write(bytes(header) + payload)
-        await self.writer.drain()
-        log.debug("-> %s (%d octets)", opcode_name(opcode), len(payload))
+        try:
+            await self.writer.drain()
+        except ConnectionError:
+            return
+        if opcode not in (Opcode.SMSG_PONG,) and not Opcode(opcode).name.startswith("MSG_MOVE_"):
+            log.debug("-> %s (%d octets)", opcode_name(opcode), len(payload))
 
     async def read_packet(self) -> tuple[int, bytes]:
         header = bytearray(await self.reader.readexactly(6))
@@ -144,6 +158,7 @@ class WorldSession:
                     continue
                 if handler != self.handle_movement:
                     log.debug("<- %s", opcode_name(opcode))
+                self.opcode = opcode
                 await handler(PacketReader(payload))
         except (asyncio.IncompleteReadError, ConnectionError, asyncio.TimeoutError):
             pass
@@ -152,6 +167,7 @@ class WorldSession:
         finally:
             if self.player:
                 await self.save_player()
+                await self.server.world.remove(self)
             self.writer.close()
             if self.account:
                 log.info("%s s'est deconnecte", self.account)
@@ -333,6 +349,7 @@ class WorldSession:
                         struct.pack("<If", time_bit_fields(time.time()), 0.01666667))
         # 7. LE paquet : le joueur lui-meme, avec ses 1282 champs (seuls les non nuls sont envoyes)
         values = await build_player_values(pl, gd, wdb)
+        pl.values = values
         flags = UPDATEFLAG_SELF | UPDATEFLAG_ALL | UPDATEFLAG_LIVING | UPDATEFLAG_HAS_POSITION
         packet = create_object_packet(guid, TYPEID_PLAYER, flags, (pl.x, pl.y, pl.z, pl.o),
                                       self.server.uptime_ms(), values)
@@ -345,6 +362,10 @@ class WorldSession:
             await self.server.chars.set_first_login_done(guid)
         log.info("\x1b[92m%s entre dans le monde\x1b[0m : %s %s niveau %d, carte %d (%.1f, %.1f, %.1f)",
                  pl.name, gd.race_name(pl.race), gd.class_name(pl.cls), pl.level, pl.map, pl.x, pl.y, pl.z)
+        # 9. On rejoint le monde partage : les joueurs proches nous voient, et on les voit
+        await self.server.world.add(self)
+        await chat.system_message(self, "Bienvenue sur Ohana Python ! %d joueur(s) en ligne. Tape .aide"
+                                  % len(self.server.world.online()))
 
     async def handle_name_query(self, p: PacketReader):
         """Le client demande le nom d'un joueur a partir de son guid (pour l'afficher au-dessus de sa tete)."""
@@ -364,18 +385,45 @@ class WorldSession:
             self.player.zone = p.uint32()
 
     async def handle_movement(self, p: PacketReader):
-        """MSG_MOVE_* : drapeaux, temps, x, y, z, orientation... On garde juste la position pour l'instant."""
+        """MSG_MOVE_* : drapeaux, temps, x, y, z, orientation...
+        On met a jour la position, puis on RELAIE le paquet tel quel aux joueurs qui nous voient,
+        precede de notre guid compacte (c'est exactement ce que fait mangosd)."""
         if not self.player or p.remaining() < 24:
             return
-        p.uint32()                                   # drapeaux de deplacement
-        p.uint32()                                   # horodatage du client
         pl = self.player
+        pl.move_flags = p.uint32()                   # avance, recule, saute, nage...
+        p.uint32()                                   # horodatage du client
         pl.x, pl.y, pl.z, pl.o = p.float(), p.float(), p.float(), p.float()
+        await self.server.world.send_to_viewers(self, self.opcode, pack_guid(pl.guid) + p.data)
+        # Visibilite recalculee au plus toutes les secondes, ou si on a bouge de plus de 10 metres
+        now = time.monotonic()
+        last_t, last_pos = self._last_vis_check
+        if last_pos is None or now - last_t > 1.0 or abs(pl.x - last_pos[0]) + abs(pl.y - last_pos[1]) > 10:
+            self._last_vis_check = (now, (pl.x, pl.y))
+            await self.server.world.update_visibility(self)
+
+    async def handle_standstate(self, p: PacketReader):
+        """/assis, /debout, /dormir : notre premiere mise a jour de VALEURS.
+        Un seul champ change (octet 0 de UNIT_FIELD_BYTES_1) : on n'envoie que lui."""
+        if not self.player:
+            return
+        state = p.uint8()
+        pl = self.player
+        pl.values.set_byte(UNIT_FIELD_BYTES_1, 0, state)
+        await self.send(Opcode.SMSG_STANDSTATE_UPDATE, bytes([state]))
+        await self.server.world.send_to_viewers(self, Opcode.SMSG_UPDATE_OBJECT,
+                                                values_update_packet(pl.guid, pl.values, [UNIT_FIELD_BYTES_1]),
+                                                include_self=True)
+
+    def log_chat(self, msg_type: int, text: str):
+        kind = {0: "dit", 5: "crie", 6: "chuchote", 8: "emote"}.get(msg_type, "?")
+        log.info("[%s] %s %s : %s", "chat", self.player.name, kind, text)
 
     async def handle_logout_request(self, p: PacketReader):
         # uint32 0 = deconnexion autorisee, uint8 1 = immediate (pas d'attente de 20 secondes)
         await self.send(Opcode.SMSG_LOGOUT_RESPONSE, struct.pack("<IB", 0, 1))
         await self.save_player()
+        await self.server.world.remove(self)
         log.info("%s quitte le monde", self.player.name)
         self.player = None
         await self.send(Opcode.SMSG_LOGOUT_COMPLETE)

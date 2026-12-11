@@ -15,6 +15,7 @@ from ..shared.database import Database
 from .characters import CharacterDB
 from .gamedata import GameData
 from .session import WorldSession
+from .world import World
 
 log = logging.getLogger("world")
 
@@ -31,6 +32,7 @@ class WorldServer:
         self.realm_id = int(self.wcfg.get("realm_id", 4))
         self.gamedata = GameData(self.wcfg.get("dbc_path", "C:/Servers/Vanilla/dbc"))
         self.started = time.monotonic()
+        self.world = World(self, float(self.wcfg.get("visibility_distance", 100)))
 
     def uptime_ms(self) -> int:
         """Horloge du serveur en millisecondes (utilisee dans les paquets de mouvement)."""

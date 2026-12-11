@@ -25,6 +25,17 @@ class Player:
     z: float
     o: float
     char: dict = field(repr=False, default_factory=dict)
+    values: UpdateValues | None = field(repr=False, default=None)
+    move_flags: int = 0
+
+    def distance_to(self, other: "Player") -> float:
+        return ((self.x - other.x) ** 2 + (self.y - other.y) ** 2 + (self.z - other.z) ** 2) ** 0.5
+
+
+# Champs prives : envoyes au joueur lui-meme, jamais aux autres (CMaNGOS fait pareil avec ses UF_FLAG_PRIVATE)
+PRIVATE_FIELDS = {F.UNIT_FIELD_STAT0 + i for i in range(5)} | {
+    F.UNIT_FIELD_BASE_HEALTH, F.UNIT_FIELD_BASE_MANA, F.PLAYER_XP, F.PLAYER_NEXT_LEVEL_XP,
+    F.PLAYER_FIELD_COINAGE, F.PLAYER_FIELD_WATCHED_FACTION_INDEX}
 
 
 def health_from_stamina(sta: int) -> int:

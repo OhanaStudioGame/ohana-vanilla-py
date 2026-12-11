@@ -1,0 +1,116 @@
+"""
+Discussion : /dire, /crier, /e, /chuchoter, et les commandes qui commencent par un point.
+
+CMSG_MESSAGECHAT (client -> serveur) : uint32 type, uint32 langue, puis
+    dire / crier / emote : le message
+    chuchoter            : le destinataire, puis le message
+
+SMSG_MESSAGECHAT (serveur -> client) : uint8 type, uint32 langue, puis un en-tete qui
+depend du type (le guid de l'auteur, deux fois pour dire/crier), puis
+uint32 longueur + message + uint8 "tag" (AFK, NPD, MJ...).
+
+La langue compte : un Orc qui /dit quelque chose en orcien apparait en charabia pour
+un Humain. C'est le client qui brouille le texte, le serveur se contente de transmettre.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from ..shared.bytebuf import PacketReader, PacketWriter
+from .opcodes import Opcode
+
+if TYPE_CHECKING:
+    from .session import WorldSession
+
+CHAT_MSG_SAY = 0x00
+CHAT_MSG_YELL = 0x05
+CHAT_MSG_WHISPER = 0x06
+CHAT_MSG_WHISPER_INFORM = 0x07
+CHAT_MSG_EMOTE = 0x08
+CHAT_MSG_SYSTEM = 0x0A
+LANG_UNIVERSAL = 0
+
+SAY_RANGE = 25.0      # metres (comme CMaNGOS : ListenRange.Say)
+YELL_RANGE = 300.0
+
+
+def chat_packet(msg_type: int, lang: int, guid: int, text: str) -> bytes:
+    w = PacketWriter().uint8(msg_type).uint32(lang)
+    w.uint64(guid)
+    if msg_type in (CHAT_MSG_SAY, CHAT_MSG_YELL):
+        w.uint64(guid)                               # oui, deux fois
+    body = text.encode("utf-8")
+    w.uint32(len(body) + 1).bytes(body + b"\0")
+    w.uint8(0)                                       # tag
+    return w.data()
+
+
+def read_cstring(p: PacketReader) -> str:
+    end = p.data.index(b"\0", p.pos)
+    s = p.data[p.pos:end].decode("utf-8", "replace")
+    p.pos = end + 1
+    return s
+
+
+async def system_message(s: "WorldSession", text: str):
+    for line in text.split("\n"):
+        await s.send(Opcode.SMSG_MESSAGECHAT, chat_packet(CHAT_MSG_SYSTEM, LANG_UNIVERSAL, 0, line))
+
+
+async def handle_messagechat(s: "WorldSession", p: PacketReader):
+    msg_type, lang = p.uint32(), p.uint32()
+    world, me = s.server.world, s.player
+    if me is None:
+        return
+
+    if msg_type in (CHAT_MSG_SAY, CHAT_MSG_YELL, CHAT_MSG_EMOTE):
+        text = read_cstring(p)
+        if not text:
+            return
+        if text.startswith(".") and await handle_command(s, text[1:]):
+            return
+        if msg_type == CHAT_MSG_EMOTE:
+            packet = chat_packet(CHAT_MSG_EMOTE, LANG_UNIVERSAL, me.guid, text)
+            await world.send_in_range(s, SAY_RANGE, Opcode.SMSG_MESSAGECHAT, packet)
+        else:
+            packet = chat_packet(msg_type, lang, me.guid, text)
+            await world.send_in_range(s, SAY_RANGE if msg_type == CHAT_MSG_SAY else YELL_RANGE,
+                                      Opcode.SMSG_MESSAGECHAT, packet)
+        s.log_chat(msg_type, text)
+
+    elif msg_type == CHAT_MSG_WHISPER:
+        target_name, text = read_cstring(p), read_cstring(p)
+        target = world.find_by_name(target_name)
+        if target is None:
+            await system_message(s, "%s n'est pas connecte." % target_name.capitalize())
+            return
+        await target.send(Opcode.SMSG_MESSAGECHAT, chat_packet(CHAT_MSG_WHISPER, lang, me.guid, text))
+        # "A Aurora : ..." chez l'expediteur (le guid est celui du destinataire)
+        await s.send(Opcode.SMSG_MESSAGECHAT, chat_packet(CHAT_MSG_WHISPER_INFORM, lang, target.player.guid, text))
+        s.log_chat(msg_type, "-> %s : %s" % (target.player.name, text))
+
+
+# ---------------------------------------------------------------------- commandes
+async def handle_command(s: "WorldSession", line: str) -> bool:
+    parts = line.split()
+    if not parts:
+        return False
+    cmd = parts[0].lower()
+    me = s.player
+    gd = s.server.gamedata
+
+    if cmd in ("aide", "help"):
+        await system_message(s, "Commandes : .aide  .gps  .qui")
+    elif cmd == "gps":
+        await system_message(s, "Carte %d, zone %d : X %.2f  Y %.2f  Z %.2f  orientation %.2f"
+                             % (me.map, me.zone, me.x, me.y, me.z, me.o))
+    elif cmd in ("qui", "who"):
+        lines = ["%d joueur(s) en ligne :" % len(s.server.world.online())]
+        for other in s.server.world.online():
+            p = other.player
+            lines.append("  %s - %s %s niveau %d (carte %d)" % (p.name, gd.race_name(p.race),
+                                                                gd.class_name(p.cls), p.level, p.map))
+        await system_message(s, "\n".join(lines))
+    else:
+        await system_message(s, "Commande inconnue : .%s (tape .aide)" % cmd)
+    return True
