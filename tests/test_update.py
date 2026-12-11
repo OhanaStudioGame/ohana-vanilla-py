@@ -5,7 +5,7 @@ import unittest
 from ohana.shared.bytebuf import PacketWriter
 from ohana.world import update_fields as F
 from ohana.world.crypt import HeaderCrypt
-from ohana.world.update import UpdateValues, pack_guid
+from ohana.world.update import UpdateValues, pack_guid, update_packets
 
 
 class TestUpdate(unittest.TestCase):
@@ -29,6 +29,17 @@ class TestUpdate(unittest.TestCase):
         self.assertEqual(masks[F.UNIT_FIELD_LEVEL // 32], 1 << (F.UNIT_FIELD_LEVEL % 32))
         self.assertEqual(len(data), 1 + 41 * 4 + 2 * 4)
         self.assertEqual(struct.unpack_from("<2I", data, 1 + 41 * 4), (0x3F800000, 60))
+
+    def test_update_packets_out_of_range(self):
+        blocks = [b"\x02X"] * 130                    # 130 blocs -> 3 paquets de 60 max
+        packets = update_packets(blocks, out_of_range=[0xF130000000C50001])
+        self.assertEqual(len(packets), 3)
+        count, transport = struct.unpack_from("<IB", packets[0])
+        self.assertEqual((count, transport), (61, 0))  # 60 blocs + le bloc OUT_OF_RANGE
+        self.assertEqual(packets[0][5], 4)              # le bloc OUT_OF_RANGE vient en tete
+        self.assertEqual(struct.unpack_from("<I", packets[0], 6)[0], 1)
+        self.assertEqual(struct.unpack_from("<I", packets[2])[0], 10)
+        self.assertEqual(update_packets([], []), [])
 
     def test_header_crypt_roundtrip(self):
         key = bytes(range(40))

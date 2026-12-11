@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING
 from .opcodes import Opcode
 from .player import PRIVATE_FIELDS
 from .update import (UPDATEFLAG_ALL, UPDATEFLAG_HAS_POSITION, UPDATEFLAG_LIVING, UPDATETYPE_CREATE_OBJECT,
-                     create_object_packet)
-from .update_fields import TYPEID_PLAYER
+                     create_block, create_object_packet, update_packets)
+from .update_fields import TYPEID_PLAYER, TYPEID_UNIT
 
 if TYPE_CHECKING:
     from .session import WorldSession
@@ -27,9 +27,10 @@ log = logging.getLogger("world")
 
 
 class World:
-    def __init__(self, server, visibility_distance: float = 100.0):
+    def __init__(self, server, visibility_distance: float = 100.0, creatures=None):
         self.server = server
         self.visibility = visibility_distance
+        self.creatures = creatures                           # CreatureManager (PNJ et monstres)
         self.sessions: dict[int, "WorldSession"] = {}       # guid du joueur -> session
 
     # ------------------------------------------------------------------ entree / sortie
@@ -47,6 +48,7 @@ class World:
                 other.visible.discard(s.player.guid)
                 await other.send(Opcode.SMSG_DESTROY_OBJECT, struct.pack("<Q", s.player.guid))
         s.visible.clear()
+        s.visible_creatures.clear()
 
     def online(self) -> list["WorldSession"]:
         return list(self.sessions.values())
@@ -61,6 +63,7 @@ class World:
 
     async def update_visibility(self, s: "WorldSession"):
         """A appeler quand un joueur arrive ou se deplace."""
+        await self.update_creature_visibility(s)
         for other in self.online():
             if other is s:
                 continue
@@ -78,6 +81,35 @@ class World:
                 await s.send(Opcode.SMSG_DESTROY_OBJECT, struct.pack("<Q", og))
                 await other.send(Opcode.SMSG_DESTROY_OBJECT, struct.pack("<Q", g))
                 log.debug("%s et %s ne se voient plus", s.player.name, other.player.name)
+
+    async def update_creature_visibility(self, s: "WorldSession"):
+        """Les creatures qui entrent dans le champ de vision sont creees chez le client (plusieurs par
+        paquet) ; celles qui en sortent partent dans un bloc OUT_OF_RANGE_OBJECTS."""
+        if self.creatures is None:
+            return
+        p = s.player
+        near = self.creatures.nearby(p.map, p.x, p.y, p.z, self.visibility)
+        near_guids = {c.guid for c in near}
+        new = [c for c in near if c.guid not in s.visible_creatures]
+        gone = [g for g in s.visible_creatures if g not in near_guids]
+        if not new and not gone:
+            return
+        await self.creatures.load_templates({c.entry for c in new})
+        blocks = []
+        now = self.server.uptime_ms()
+        for c in new:
+            if c.values is None:
+                c.values = self.creatures.build_values(c, self.server.gamedata)
+            if c.values is None:                     # modele introuvable dans creature_template
+                continue
+            blocks.append(create_block(c.guid, TYPEID_UNIT, UPDATEFLAG_ALL | UPDATEFLAG_LIVING | UPDATEFLAG_HAS_POSITION,
+                                       (c.x, c.y, c.z, c.o), now, c.values, update_type=UPDATETYPE_CREATE_OBJECT))
+            s.visible_creatures.add(c.guid)
+        s.visible_creatures.difference_update(gone)
+        for packet in update_packets(blocks, gone):
+            await s.send(Opcode.SMSG_UPDATE_OBJECT, packet)
+        log.debug("%s : %d creature(s) apparue(s), %d hors de vue (%d visibles)", p.name, len(blocks), len(gone),
+                  len(s.visible_creatures))
 
     def create_for_others(self, s: "WorldSession") -> bytes:
         """SMSG_UPDATE_OBJECT d'un joueur tel que le voient les AUTRES : sans UPDATEFLAG_SELF,

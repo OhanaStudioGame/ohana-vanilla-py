@@ -14,7 +14,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 2 | Serveur de monde : chiffrement des en-têtes, écran des personnages, création | ✅ |
 | 3 | Entrée dans le monde (`SMSG_UPDATE_OBJECT`) | ✅ |
 | 4 | Déplacements, chat, plusieurs joueurs | ✅ |
-| 5 | PNJ depuis la base, commandes MJ, téléportation… | à venir |
+| 5 | Peupler le monde : les PNJ de la base `classicmangos` | ✅ |
+| 6 | Équipement de départ, dialogues, combat… | à venir |
 
 ## Installation
 
@@ -93,6 +94,7 @@ ohana/
     player.py          les champs d'un joueur
     world.py           le monde partagé : qui est en jeu, qui voit qui
     chat.py            /dire, /crier, /e, /chuchoter et les commandes (.aide, .gps, .qui)
+    creatures.py       les PNJ : grille spatiale, modèles, noms traduits
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -197,3 +199,27 @@ que ce champ. Le même mécanisme servira pour la vie en combat, l'expérience, 
 
 **La discussion.** `SMSG_MESSAGECHAT` porte la langue. Un Orc qui parle orcien apparaît en
 charabia chez un Humain : c'est le client qui brouille le texte, pas le serveur.
+
+## Notes de cours : peupler le monde
+
+**Trois tables.** `creature` dit **où** (une ligne par apparition : modèle, carte, position),
+`creature_template` dit **quoi** (nom, niveaux, faction, apparences, drapeaux de PNJ…), et
+`creature_addon` / `creature_template_addon` ajoutent les extras : monture, animation permanente, arme rangée.
+
+**La grille spatiale.** Au démarrage, toutes les apparitions sont rangées dans des cases de 100 × 100 mètres.
+Pour trouver les créatures proches d'un joueur, on ne regarde que les 9 cases autour de lui au lieu
+de parcourir des dizaines de milliers de lignes. C'est le principe des « grids » de CMaNGOS.
+
+**Le GUID d'une créature.** `0xF130 << 48 | entrée << 24 | numéro d'apparition`. Le client peut en déduire
+le modèle de la créature (l'entrée) sans rien demander.
+
+**Plusieurs objets par paquet.** Un `SMSG_UPDATE_OBJECT` peut contenir des dizaines de blocs.
+Ceux qui sortent du champ de vision sont regroupés dans un bloc `OUT_OF_RANGE_OBJECTS` (type 4) en tête.
+
+**Le nom d'un PNJ n'est jamais dans `SMSG_UPDATE_OBJECT`.** Le client le demande avec `CMSG_CREATURE_QUERY`,
+puis le garde dans son cache `WDB/creaturecache.wdb`. Le serveur répond dans la langue du compte
+(`account.locale = frFR` → `locales_creature.name_loc2`). C'est pour ça qu'il faut vider le cache WDB
+quand on change les traductions.
+
+**Ce qui est laissé de côté** : les PNJ d'événements (`game_event_creature`), les apparitions tirées
+au sort (`pool_creature`), les armes en main, les déplacements et les dialogues. Ce seront les prochaines étapes.

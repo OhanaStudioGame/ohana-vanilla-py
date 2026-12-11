@@ -95,6 +95,8 @@ class WorldSession:
         self.gmlevel = 0
         self.player: Player | None = None
         self.visible: set[int] = set()              # guids des joueurs que je vois
+        self.visible_creatures: set[int] = set()    # guids des creatures que je vois
+        self.locale = "enUS"
         self.opcode = 0                             # opcode du paquet en cours de traitement
         self._last_vis_check = (0.0, None)
         self.handlers = {
@@ -109,6 +111,7 @@ class WorldSession:
             Opcode.CMSG_LOGOUT_REQUEST: self.handle_logout_request,
             Opcode.CMSG_MESSAGECHAT: lambda p: chat.handle_messagechat(self, p),
             Opcode.CMSG_STANDSTATECHANGE: self.handle_standstate,
+            Opcode.CMSG_CREATURE_QUERY: self.handle_creature_query,
         }
         # Tous les MSG_MOVE_* envoyes par le client ont le meme contenu : on suit la position du joueur
         for op in Opcode:
@@ -189,7 +192,7 @@ class WorldSession:
             return False
 
         row = await self.server.realmd.query_one(
-            "SELECT a.id, a.gmlevel, a.sessionkey,"
+            "SELECT a.id, a.gmlevel, a.sessionkey, a.locale,"
             " (SELECT COUNT(*) FROM account_banned WHERE account_id = a.id AND active = 1"
             "    AND (expires_at = banned_at OR expires_at > UNIX_TIMESTAMP())) AS banned"
             " FROM account a WHERE a.username = %s", (account,))
@@ -214,6 +217,7 @@ class WorldSession:
             return False
 
         self.account_id, self.account, self.gmlevel = row["id"], account, row["gmlevel"]
+        self.locale = row["locale"] or "enUS"
         self.crypt = HeaderCrypt(K)                 # a partir d'ici, les en-tetes sont chiffres
 
         if addons:
@@ -414,6 +418,22 @@ class WorldSession:
         await self.server.world.send_to_viewers(self, Opcode.SMSG_UPDATE_OBJECT,
                                                 values_update_packet(pl.guid, pl.values, [UNIT_FIELD_BYTES_1]),
                                                 include_self=True)
+
+    async def handle_creature_query(self, p: PacketReader):
+        """Le client demande le nom, le titre et le type d'une creature (il les garde ensuite dans son
+        cache WDB/creaturecache.wdb). Le nom est envoye dans la langue du compte."""
+        entry = p.uint32()
+        mgr = self.server.world.creatures
+        await mgr.load_templates({entry})
+        names = mgr.localized_names(entry, self.locale)
+        if names is None:
+            await self.send(Opcode.SMSG_CREATURE_QUERY_RESPONSE, struct.pack("<I", entry | 0x80000000))
+            return
+        t = mgr.templates[entry]
+        w = PacketWriter().uint32(entry).cstring(names[0]).uint8(0).uint8(0).uint8(0).cstring(names[1])
+        w.uint32(t["CreatureTypeFlags"]).uint32(t["CreatureType"]).uint32(t["Family"]).uint32(t["Rank"])
+        w.uint32(0).uint32(t["PetSpellDataId"]).uint32(t["DisplayId1"]).uint16(t["Civilian"])
+        await self.send(Opcode.SMSG_CREATURE_QUERY_RESPONSE, w.data())
 
     def log_chat(self, msg_type: int, text: str):
         kind = {0: "dit", 5: "crie", 6: "chuchote", 8: "emote"}.get(msg_type, "?")

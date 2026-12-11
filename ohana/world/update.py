@@ -108,17 +108,50 @@ def movement_block(w: PacketWriter, flags: int, x: float, y: float, z: float, o:
         w.uint32(1)
 
 
-def create_object_packet(guid: int, type_id: int, flags: int, pos: tuple, time_ms: int,
-                         values: UpdateValues, update_type: int = UPDATETYPE_CREATE_OBJECT2,
-                         move_flags: int = 0, exclude: set[int] | None = None) -> bytes:
+UPDATETYPE_OUT_OF_RANGE_OBJECTS = 4
+
+
+def create_block(guid: int, type_id: int, flags: int, pos: tuple, time_ms: int, values: UpdateValues,
+                 update_type: int = UPDATETYPE_CREATE_OBJECT2, move_flags: int = 0,
+                 exclude: set[int] | None = None) -> bytes:
+    """Un bloc de creation d'objet (sans l'en-tete du paquet)."""
     w = PacketWriter()
-    w.uint32(1).uint8(0)                             # 1 bloc, pas de transport
     w.uint8(update_type)
     w.bytes(pack_guid(guid))
     w.uint8(type_id)
     movement_block(w, flags, *pos, time_ms, move_flags)
     values.write(w, exclude=exclude)
     return w.data()
+
+
+def update_packets(blocks: list[bytes], out_of_range: list[int] | None = None, max_blocks: int = 60) -> list[bytes]:
+    """Regroupe des blocs dans un ou plusieurs SMSG_UPDATE_OBJECT.
+    Les objets sortis du champ de vision partent dans un bloc OUT_OF_RANGE_OBJECTS, en tete.
+    On coupe en plusieurs paquets pour rester loin de la limite de 64 Ko d'un paquet."""
+    packets = []
+    oor = list(out_of_range or [])
+    chunks = [blocks[i:i + max_blocks] for i in range(0, len(blocks), max_blocks)] or [[]]
+    for i, chunk in enumerate(chunks):
+        has_oor = bool(oor) and i == 0
+        if not chunk and not has_oor:
+            continue
+        w = PacketWriter().uint32(len(chunk) + (1 if has_oor else 0)).uint8(0)
+        if has_oor:
+            w.uint8(UPDATETYPE_OUT_OF_RANGE_OBJECTS).uint32(len(oor))
+            for g in oor:
+                w.bytes(pack_guid(g))
+        for b in chunk:
+            w.bytes(b)
+        packets.append(w.data())
+    return packets
+
+
+def create_object_packet(guid: int, type_id: int, flags: int, pos: tuple, time_ms: int,
+                         values: UpdateValues, update_type: int = UPDATETYPE_CREATE_OBJECT2,
+                         move_flags: int = 0, exclude: set[int] | None = None) -> bytes:
+    """Un SMSG_UPDATE_OBJECT complet contenant un seul bloc de creation."""
+    block = create_block(guid, type_id, flags, pos, time_ms, values, update_type, move_flags, exclude)
+    return PacketWriter().uint32(1).uint8(0).bytes(block).data()
 
 
 def values_update_packet(guid: int, values: UpdateValues, fields: list[int]) -> bytes:
@@ -131,5 +164,6 @@ def values_update_packet(guid: int, values: UpdateValues, fields: list[int]) -> 
     return w.data()
 
 
-__all__ = ["UpdateValues", "create_object_packet", "values_update_packet", "pack_guid", "F",
+__all__ = ["UpdateValues", "create_object_packet", "create_block", "update_packets", "values_update_packet",
+           "pack_guid", "F",
            "UPDATEFLAG_SELF", "UPDATEFLAG_ALL", "UPDATEFLAG_LIVING", "UPDATEFLAG_HAS_POSITION"]
