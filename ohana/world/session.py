@@ -181,6 +181,8 @@ class WorldSession:
             await self.send(Opcode.SMSG_ADDON_INFO, build_addon_info(addons))
         await self.send(Opcode.SMSG_AUTH_RESPONSE,
                         PacketWriter().uint8(AUTH_OK).uint32(0).uint8(0).uint32(0).data())
+        # Tutoriels deja vus (8 x 32 bits). Tout a 1 = aucune bulle d'aide ; on les enregistrera plus tard.
+        await self.send(Opcode.SMSG_TUTORIAL_FLAGS, struct.pack("<8I", *([0xFFFFFFFF] * 8)))
         await self.server.realmd.execute(
             "INSERT INTO account_logons (accountId, ip, loginTime, loginSource) VALUES (%s, %s, NOW(), 1)",
             (self.account_id, self.ip))

@@ -66,4 +66,5 @@ def build_addon_info(addons: list[dict]) -> bytes:
             if send_key:
                 w.bytes(BLIZZARD_MODULUS)
             w.uint32(0)
+        w.uint8(0)                                   # pas de nouvelle URL (octet obligatoire, sinon le client plante)
     return w.data()
