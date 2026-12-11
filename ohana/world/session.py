@@ -18,6 +18,7 @@ import asyncio
 import logging
 import os
 import struct
+import time
 import unicodedata
 
 from ..auth import srp6
@@ -25,6 +26,10 @@ from ..shared.bytebuf import PacketReader, PacketWriter
 from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
+from .player import Player, build_player_values
+from .update import (UPDATEFLAG_ALL, UPDATEFLAG_HAS_POSITION, UPDATEFLAG_LIVING, UPDATEFLAG_SELF,
+                     create_object_packet)
+from .update_fields import TYPEID_PLAYER
 
 log = logging.getLogger("world")
 
@@ -42,7 +47,7 @@ CHAR_CREATE_NAME_IN_USE = 0x31
 CHAR_CREATE_ACCOUNT_LIMIT = 0x35
 CHAR_DELETE_SUCCESS = 0x39
 CHAR_DELETE_FAILED = 0x3A
-CHAR_LOGIN_NO_WORLD = 0x01       # CharLoginFailReasons (SMSG_CHARACTER_LOGIN_FAILED)
+CHAR_LOGIN_NO_CHARACTER = 0x05   # CharLoginFailReasons (SMSG_CHARACTER_LOGIN_FAILED)
 CHAR_NAME_NO_NAME = 0x43
 CHAR_NAME_TOO_SHORT = 0x44
 CHAR_NAME_TOO_LONG = 0x45
@@ -52,8 +57,14 @@ MAX_CHARACTERS = 10
 SUPPORTED_BUILDS = (5875, 6005, 6141)
 EQUIPMENT_SLOTS = 20       # 19 emplacements d'equipement + le 1er sac, affiches a l'ecran de selection
 
-RACES = {1: "Humain", 2: "Orc", 3: "Nain", 4: "Elfe de la nuit", 5: "Mort-vivant", 6: "Tauren", 7: "Gnome", 8: "Troll"}
-CLASSES = {1: "Guerrier", 2: "Paladin", 3: "Chasseur", 4: "Voleur", 5: "Pretre", 7: "Chaman", 8: "Mage", 9: "Demoniste", 11: "Druide"}
+MAX_ACTION_BUTTONS = 120
+
+
+def time_bit_fields(t: float) -> int:
+    """Date et heure compactees dans 32 bits, format attendu par SMSG_LOGIN_SETTIMESPEED."""
+    lt = time.localtime(t)
+    return ((lt.tm_year - 2000) << 24 | (lt.tm_mon - 1) << 20 | (lt.tm_mday - 1) << 14
+            | ((lt.tm_wday + 1) % 7) << 11 | lt.tm_hour << 6 | lt.tm_min)
 
 
 def normalize_name(raw: str) -> tuple[str | None, int]:
@@ -81,13 +92,22 @@ class WorldSession:
         self.account_id = 0
         self.account = ""
         self.gmlevel = 0
+        self.player: Player | None = None
         self.handlers = {
             Opcode.CMSG_PING: self.handle_ping,
             Opcode.CMSG_CHAR_ENUM: self.handle_char_enum,
             Opcode.CMSG_CHAR_CREATE: self.handle_char_create,
             Opcode.CMSG_CHAR_DELETE: self.handle_char_delete,
             Opcode.CMSG_PLAYER_LOGIN: self.handle_player_login,
+            Opcode.CMSG_NAME_QUERY: self.handle_name_query,
+            Opcode.CMSG_QUERY_TIME: self.handle_query_time,
+            Opcode.CMSG_ZONEUPDATE: self.handle_zone_update,
+            Opcode.CMSG_LOGOUT_REQUEST: self.handle_logout_request,
         }
+        # Tous les MSG_MOVE_* envoyes par le client ont le meme contenu : on suit la position du joueur
+        for op in Opcode:
+            if op.name.startswith("MSG_MOVE_") and op.name not in ("MSG_MOVE_WORLDPORT_ACK", "MSG_MOVE_TELEPORT_ACK"):
+                self.handlers[op] = self.handle_movement
 
     # ------------------------------------------------------------------ reseau
     async def send(self, opcode: int, payload: bytes = b""):
@@ -122,13 +142,16 @@ class WorldSession:
                 if handler is None:
                     log.debug("<- %s ignore (%d octets)", opcode_name(opcode), len(payload))
                     continue
-                log.debug("<- %s", opcode_name(opcode))
+                if handler != self.handle_movement:
+                    log.debug("<- %s", opcode_name(opcode))
                 await handler(PacketReader(payload))
         except (asyncio.IncompleteReadError, ConnectionError, asyncio.TimeoutError):
             pass
         except Exception:
             log.exception("Erreur avec %s (%s)", self.account or self.ip, self.ip)
         finally:
+            if self.player:
+                await self.save_player()
             self.writer.close()
             if self.account:
                 log.info("%s s'est deconnecte", self.account)
@@ -249,8 +272,9 @@ class WorldSession:
         })
         await self.server.update_realm_characters(self.account_id)
         await reply(CHAR_CREATE_SUCCESS)
-        log.info("Personnage cree : %s (%s %s, guid %d) pour %s", name, RACES.get(race, race),
-                 CLASSES.get(cls, cls), guid, self.account)
+        gd = self.server.gamedata
+        log.info("Personnage cree : %s (%s %s, guid %d) pour %s", name, gd.race_name(race),
+                 gd.class_name(cls), guid, self.account)
 
     async def handle_char_delete(self, p: PacketReader):
         guid = p.uint32() | (p.uint32() << 32)
@@ -263,9 +287,99 @@ class WorldSession:
         await self.send(Opcode.SMSG_CHAR_DELETE, bytes([CHAR_DELETE_SUCCESS]))
         log.info("Personnage supprime : %s (guid %d) par %s", c["name"], guid, self.account)
 
+    # ------------------------------------------------------------------ entree dans le monde
     async def handle_player_login(self, p: PacketReader):
         guid = p.uint32() | (p.uint32() << 32)
         c = await self.server.chars.get(guid)
-        log.info("%s veut entrer dans le monde avec %s : ce sera l'etape 3 !", self.account,
-                 c["name"] if c else guid)
-        await self.send(Opcode.SMSG_CHARACTER_LOGIN_FAILED, bytes([CHAR_LOGIN_NO_WORLD]))
+        if c is None or c["account"] != self.account_id:
+            await self.send(Opcode.SMSG_CHARACTER_LOGIN_FAILED, bytes([CHAR_LOGIN_NO_CHARACTER]))
+            return
+        gd = self.server.gamedata
+        pl = Player(guid=guid, name=c["name"], race=c["race"], cls=c["class"], gender=c["gender"],
+                    level=c["level"], map=c["map"], zone=c["zone"], x=c["x"], y=c["y"], z=c["z"],
+                    o=c["orientation"], char=c)
+        self.player = pl
+        wdb = self.server.world_db
+
+        # 1. La carte et la position : le client lance l'ecran de chargement
+        await self.send(Opcode.SMSG_LOGIN_VERIFY_WORLD,
+                        PacketWriter().uint32(pl.map).float(pl.x).float(pl.y).float(pl.z).float(pl.o).data())
+        # 2. Donnees de compte (macros, options...) : 8 empreintes MD5 vides
+        await self.send(Opcode.SMSG_ACCOUNT_DATA_TIMES, bytes(8 * 16))
+        await self.send(Opcode.SMSG_SET_REST_START, struct.pack("<I", 0))
+        # 3. Point de retour de la pierre de foyer : le point de depart
+        await self.send(Opcode.SMSG_BINDPOINTUPDATE,
+                        PacketWriter().float(pl.x).float(pl.y).float(pl.z).uint32(pl.map).uint32(pl.zone).data())
+        await self.send(Opcode.SMSG_TUTORIAL_FLAGS, struct.pack("<8I", *([0xFFFFFFFF] * 8)))
+        # 4. Sorts de depart (livre de sorts) et barre d'action, lus dans la base de CMaNGOS
+        spells = await wdb.query("SELECT Spell FROM playercreateinfo_spell WHERE race = %s AND class = %s",
+                                 (pl.race, pl.cls))
+        w = PacketWriter().uint8(0).uint16(len(spells))
+        for r in spells:
+            w.uint16(r["Spell"]).uint16(0)
+        w.uint16(0)                                  # aucun temps de recharge
+        await self.send(Opcode.SMSG_INITIAL_SPELLS, w.data())
+        actions = await wdb.query("SELECT button, action, type FROM playercreateinfo_action"
+                                  " WHERE race = %s AND class = %s", (pl.race, pl.cls))
+        buttons = [0] * MAX_ACTION_BUTTONS
+        for r in actions:
+            if r["button"] < MAX_ACTION_BUTTONS:
+                buttons[r["button"]] = r["action"] | (r["type"] << 24)
+        await self.send(Opcode.SMSG_ACTION_BUTTONS, struct.pack("<%dI" % MAX_ACTION_BUTTONS, *buttons))
+        # 5. Reputations (64 factions, toutes neutres pour l'instant)
+        await self.send(Opcode.SMSG_INITIALIZE_FACTIONS, struct.pack("<I", 64) + bytes(64 * 5))
+        # 6. Heure du monde et vitesse du temps
+        await self.send(Opcode.SMSG_LOGIN_SETTIMESPEED,
+                        struct.pack("<If", time_bit_fields(time.time()), 0.01666667))
+        # 7. LE paquet : le joueur lui-meme, avec ses 1282 champs (seuls les non nuls sont envoyes)
+        values = await build_player_values(pl, gd, wdb)
+        flags = UPDATEFLAG_SELF | UPDATEFLAG_ALL | UPDATEFLAG_LIVING | UPDATEFLAG_HAS_POSITION
+        packet = create_object_packet(guid, TYPEID_PLAYER, flags, (pl.x, pl.y, pl.z, pl.o),
+                                      self.server.uptime_ms(), values)
+        await self.send(Opcode.SMSG_UPDATE_OBJECT, packet)
+        await self.send(Opcode.SMSG_INIT_WORLD_STATES, PacketWriter().uint32(pl.map).uint32(pl.zone).uint16(0).data())
+
+        # 8. Premiere connexion : la cinematique d'introduction de la race
+        if c["first_login"]:
+            await self.send(Opcode.SMSG_TRIGGER_CINEMATIC, struct.pack("<I", gd.race_cinematic(pl.race)))
+            await self.server.chars.set_first_login_done(guid)
+        log.info("\x1b[92m%s entre dans le monde\x1b[0m : %s %s niveau %d, carte %d (%.1f, %.1f, %.1f)",
+                 pl.name, gd.race_name(pl.race), gd.class_name(pl.cls), pl.level, pl.map, pl.x, pl.y, pl.z)
+
+    async def handle_name_query(self, p: PacketReader):
+        """Le client demande le nom d'un joueur a partir de son guid (pour l'afficher au-dessus de sa tete)."""
+        guid = p.uint32() | (p.uint32() << 32)
+        c = await self.server.chars.get(guid)
+        if c is None:
+            return
+        w = PacketWriter().uint64(guid).cstring(c["name"]).uint8(0)   # 0 = meme royaume
+        w.uint32(c["race"]).uint32(c["gender"]).uint32(c["class"])
+        await self.send(Opcode.SMSG_NAME_QUERY_RESPONSE, w.data())
+
+    async def handle_query_time(self, p: PacketReader):
+        await self.send(Opcode.SMSG_QUERY_TIME_RESPONSE, struct.pack("<I", int(time.time())))
+
+    async def handle_zone_update(self, p: PacketReader):
+        if self.player:
+            self.player.zone = p.uint32()
+
+    async def handle_movement(self, p: PacketReader):
+        """MSG_MOVE_* : drapeaux, temps, x, y, z, orientation... On garde juste la position pour l'instant."""
+        if not self.player or p.remaining() < 24:
+            return
+        p.uint32()                                   # drapeaux de deplacement
+        p.uint32()                                   # horodatage du client
+        pl = self.player
+        pl.x, pl.y, pl.z, pl.o = p.float(), p.float(), p.float(), p.float()
+
+    async def handle_logout_request(self, p: PacketReader):
+        # uint32 0 = deconnexion autorisee, uint8 1 = immediate (pas d'attente de 20 secondes)
+        await self.send(Opcode.SMSG_LOGOUT_RESPONSE, struct.pack("<IB", 0, 1))
+        await self.save_player()
+        log.info("%s quitte le monde", self.player.name)
+        self.player = None
+        await self.send(Opcode.SMSG_LOGOUT_COMPLETE)
+
+    async def save_player(self):
+        pl = self.player
+        await self.server.chars.save_position(pl.guid, pl.map, pl.zone, pl.x, pl.y, pl.z, pl.o)

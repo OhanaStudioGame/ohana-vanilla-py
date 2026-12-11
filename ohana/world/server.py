@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from ..config import ROOT
 from ..shared.database import Database
 from .characters import CharacterDB
+from .gamedata import GameData
 from .session import WorldSession
 
 log = logging.getLogger("world")
@@ -27,6 +29,12 @@ class WorldServer:
         self.world_db = world_db
         self.chars = CharacterDB(ROOT / self.wcfg.get("characters_db", "data/characters.sqlite"))
         self.realm_id = int(self.wcfg.get("realm_id", 4))
+        self.gamedata = GameData(self.wcfg.get("dbc_path", "C:/Servers/Vanilla/dbc"))
+        self.started = time.monotonic()
+
+    def uptime_ms(self) -> int:
+        """Horloge du serveur en millisecondes (utilisee dans les paquets de mouvement)."""
+        return int((time.monotonic() - self.started) * 1000)
 
     async def register_realm(self):
         w = self.wcfg

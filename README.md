@@ -12,7 +12,7 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 |---|---|---|
 | 1 | Serveur d'authentification : SRP6, liste des royaumes | ✅ |
 | 2 | Serveur de monde : chiffrement des en-têtes, écran des personnages, création | ✅ |
-| 3 | Entrée dans le monde (`SMSG_UPDATE_OBJECT`) | à venir |
+| 3 | Entrée dans le monde (`SMSG_UPDATE_OBJECT`) | ✅ |
 | 4 | Déplacements, chat, plusieurs joueurs | à venir |
 | 5 | PNJ depuis la base, commandes MJ, téléportation… | à venir |
 
@@ -46,7 +46,12 @@ C'est la preuve que notre SRP6 est correct.
 
 Les personnages sont enregistrés dans `data/characters.sqlite`, un simple fichier SQLite.
 Les points de départ sont lus dans la base du monde de CMaNGOS (`classicmangos.playercreateinfo`).
-Le bouton « Entrer dans le monde » sera traité à l'étape 3.
+« Entrer dans le jeu » fait apparaître ton personnage à son point de départ, avec ses sorts et sa barre
+d'action de départ. La cinématique de la race se lance à la première connexion. La position est
+sauvegardée quand tu quittes le jeu.
+
+Le serveur lit aussi les DBC extraits par CMaNGOS (`dbc_path` dans `config.toml`) pour les races,
+les classes et les modèles 3D.
 
 ## Outils
 
@@ -66,6 +71,7 @@ ohana/
   config.py            lecture de config.toml
   shared/
     bytebuf.py         lecture/écriture de paquets binaires (little-endian)
+    dbc.py             lecteur de fichiers DBC (les tables du client)
     database.py        accès MariaDB (PyMySQL dans des threads, pour ne pas bloquer asyncio)
     log.py             journal coloré
   auth/
@@ -78,6 +84,10 @@ ohana/
     crypt.py           chiffrement des en-têtes de paquets
     addons.py          réponse à la liste des addons (SMSG_ADDON_INFO)
     characters.py      base des personnages (SQLite)
+    gamedata.py        races, classes et modèles lus dans les DBC
+    update_fields.py   numéros des champs de mise à jour (vie, niveau, modèle…)
+    update.py          construction de SMSG_UPDATE_OBJECT
+    player.py          les champs d'un joueur
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -135,3 +145,30 @@ La taille compte l'opcode et le contenu. C'est le seul endroit du protocole en b
 | `CMSG_PING` → `SMSG_PONG` | toutes les 30 secondes, pour la latence |
 
 Petite astuce : à la première connexion, le niveau est envoyé à 0. C'est ce qui déclenche la cinématique d'introduction de la race.
+
+## Notes de cours : entrer dans le monde
+
+Après `CMSG_PLAYER_LOGIN`, le serveur envoie une série de paquets, dans cet ordre (voir `handle_player_login`) :
+
+| Paquet | Rôle |
+|---|---|
+| `SMSG_LOGIN_VERIFY_WORLD` | carte et position : le client affiche l'écran de chargement |
+| `SMSG_ACCOUNT_DATA_TIMES` | empreintes des données de compte (macros, options) |
+| `SMSG_BINDPOINTUPDATE` | point de retour de la pierre de foyer |
+| `SMSG_INITIAL_SPELLS` / `SMSG_ACTION_BUTTONS` | livre de sorts et barre d'action |
+| `SMSG_INITIALIZE_FACTIONS` | réputations |
+| `SMSG_LOGIN_SETTIMESPEED` | date, heure et vitesse du temps |
+| **`SMSG_UPDATE_OBJECT`** | **le joueur lui-même** : l'écran de chargement disparaît |
+| `SMSG_TRIGGER_CINEMATIC` | cinématique de la race (première connexion) |
+
+**Les champs de mise à jour.** Pour le client, tout objet du jeu est un tableau d'entiers de 32 bits :
+un joueur 1.12 en a 1282. La vie est le champ 22, le niveau le 34, le modèle 3D le 131… Plutôt que
+de tout envoyer, `SMSG_UPDATE_OBJECT` contient un **masque de 41 × 32 bits** qui indique quels champs
+suivent. Un joueur de niveau 1 n'en a qu'une trentaine de non nuls. C'est le même mécanisme
+pour les PNJ, les objets et les coffres, et pour chaque changement (dégâts, gain de niveau…).
+
+**Le GUID compacté.** Un GUID fait 8 octets, souvent presque tous nuls. On envoie un octet-masque
+suivi des seuls octets non nuls : le GUID 1 tient en 2 octets au lieu de 8.
+
+**Les DBC.** Ce sont les tables du client (`ChrRaces.dbc`, `CreatureDisplayInfo.dbc`…). Le format
+est simple : un en-tête de 20 octets, des enregistrements de taille fixe et un bloc de chaînes (voir `dbc.py`).

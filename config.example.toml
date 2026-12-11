@@ -21,6 +21,7 @@ address = "127.0.0.1"
 icon = 0                   # 0 normal, 1 JcJ, 6 JdR, 8 JdR-JcJ
 timezone = 1
 characters_db = "data/characters.sqlite"
+dbc_path = "C:/Servers/Vanilla/dbc"   # DBC extraits du client (ceux de CMaNGOS Vanilla)
 
 [log]
 level = "INFO"             # DEBUG pour voir chaque connexion

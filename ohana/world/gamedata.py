@@ -1,0 +1,53 @@
+"""
+Donnees du jeu chargees au demarrage depuis les fichiers DBC extraits du client
+(dossier dbc de CMaNGOS) : races, classes, modeles 3D.
+"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from ..shared.dbc import DBCFile
+
+log = logging.getLogger("world")
+
+
+class GameData:
+    def __init__(self, dbc_path: str):
+        p = Path(dbc_path)
+        self.races = DBCFile(p / "ChrRaces.dbc")
+        self.classes = DBCFile(p / "ChrClasses.dbc")
+        self.display_info = DBCFile(p / "CreatureDisplayInfo.dbc")
+        self.model_data = DBCFile(p / "CreatureModelData.dbc")
+        log.info("DBC charges depuis %s (%d races, %d classes, %d modeles)", p, self.races.count,
+                 self.classes.count, self.display_info.count)
+
+    # ChrRaces.dbc : 2 = faction, 4 = modele homme, 5 = modele femme, 16 = cinematique, 17+2 = nom frFR
+    def race_faction(self, race: int) -> int:
+        return self.races.uint(race, 2)
+
+    def race_display_id(self, race: int, gender: int) -> int:
+        return self.races.uint(race, 5 if gender == 1 else 4)
+
+    def race_cinematic(self, race: int) -> int:
+        return self.races.uint(race, 16)
+
+    def race_name(self, race: int) -> str:
+        return self.races.string(race, 19) or self.races.string(race, 17)
+
+    # ChrClasses.dbc : 3 = type d'energie (0 mana, 1 rage, 3 energie)
+    def class_power_type(self, cls: int) -> int:
+        return self.classes.uint(cls, 3)
+
+    def class_name(self, cls: int) -> str:
+        return self.classes.string(cls, 7) or self.classes.string(cls, 5)
+
+    def display_scale(self, display_id: int) -> float:
+        """Taille du modele = echelle de CreatureDisplayInfo x echelle de CreatureModelData."""
+        if display_id not in self.display_info:
+            return 1.0
+        model_id = self.display_info.uint(display_id, 1)
+        scale = self.display_info.float(display_id, 4) or 1.0
+        if model_id in self.model_data:
+            scale *= self.model_data.float(model_id, 4) or 1.0
+        return scale

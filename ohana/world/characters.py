@@ -77,5 +77,12 @@ class CharacterDB:
         return await asyncio.to_thread(self._run, f"INSERT INTO characters ({cols}) VALUES ({marks})",
                                        tuple(c.values()), False)
 
+    async def save_position(self, guid, map_id, zone, x, y, z, o) -> None:
+        await asyncio.to_thread(self._run, "UPDATE characters SET map = ?, zone = ?, x = ?, y = ?, z = ?, orientation = ?"
+                                " WHERE guid = ?", (map_id, zone, x, y, z, o, guid), False)
+
+    async def set_first_login_done(self, guid: int) -> None:
+        await asyncio.to_thread(self._run, "UPDATE characters SET first_login = 0 WHERE guid = ?", (guid,), False)
+
     async def delete(self, guid: int) -> None:
         await asyncio.to_thread(self._run, "DELETE FROM characters WHERE guid = ?", (guid,), False)
