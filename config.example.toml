@@ -1,0 +1,15 @@
+# Copiez ce fichier en config.toml (qui n'est pas envoye sur GitHub) et adaptez-le.
+
+[database]
+host = "127.0.0.1"
+port = 3309
+user = "mangos"
+password = "CHANGE_ME"
+realmd = "realmd"          # base des comptes (la base commune Vanilla/TBC/WotLK)
+
+[auth]
+bind = "0.0.0.0"
+port = 3724                # port du client WoW : arretez le realmd de CMaNGOS avant de lancer celui-ci
+
+[log]
+level = "INFO"             # DEBUG pour voir chaque connexion
