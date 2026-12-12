@@ -23,7 +23,7 @@ import unicodedata
 
 from ..auth import srp6
 from ..shared.bytebuf import PacketReader, PacketWriter
-from . import chat, gossip
+from . import chat, gossip, spells
 from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
@@ -62,7 +62,6 @@ MAX_CHARACTERS = 10
 SUPPORTED_BUILDS = (5875, 6005, 6141)
 EQUIPMENT_SLOTS = 20       # 19 emplacements d'equipement + le 1er sac, affiches a l'ecran de selection
 
-MAX_ACTION_BUTTONS = 120
 
 
 def time_bit_fields(t: float) -> int:
@@ -103,6 +102,7 @@ class WorldSession:
         self.locale = "enUS"
         self.inventory = Inventory(self)
         self.gossip = None                          # (guid du PNJ, choix du menu affiche)
+        self.skills = []                            # [(competence, palier, valeur, max)]
         self.vendor = None                          # (guid du PNJ, articles de la boutique ouverte)
         self.opcode = 0                             # opcode du paquet en cours de traitement
         self._last_vis_check = (0.0, None)
@@ -121,6 +121,8 @@ class WorldSession:
             Opcode.CMSG_CREATURE_QUERY: self.handle_creature_query,
             Opcode.CMSG_ITEM_QUERY_SINGLE: self.handle_item_query,
             Opcode.CMSG_GOSSIP_HELLO: lambda p: gossip.handle_gossip_hello(self, p),
+            Opcode.CMSG_SET_ACTION_BUTTON: lambda p: spells.handle_set_action_button(self, p),
+            Opcode.CMSG_CAST_SPELL: lambda p: spells.handle_cast_spell(self, p),
             Opcode.CMSG_GOSSIP_SELECT_OPTION: lambda p: gossip.handle_gossip_select(self, p),
             Opcode.CMSG_NPC_TEXT_QUERY: lambda p: gossip.handle_npc_text_query(self, p),
             Opcode.CMSG_LIST_INVENTORY: lambda p: gossip.handle_list_inventory(self, p),
@@ -355,21 +357,10 @@ class WorldSession:
         await self.send(Opcode.SMSG_BINDPOINTUPDATE,
                         PacketWriter().float(pl.x).float(pl.y).float(pl.z).uint32(pl.map).uint32(pl.zone).data())
         await self.send(Opcode.SMSG_TUTORIAL_FLAGS, struct.pack("<8I", *([0xFFFFFFFF] * 8)))
-        # 4. Sorts de depart (livre de sorts) et barre d'action, lus dans la base de CMaNGOS
-        spells = await wdb.query("SELECT Spell FROM playercreateinfo_spell WHERE race = %s AND class = %s",
-                                 (pl.race, pl.cls))
-        w = PacketWriter().uint8(0).uint16(len(spells))
-        for r in spells:
-            w.uint16(r["Spell"]).uint16(0)
-        w.uint16(0)                                  # aucun temps de recharge
-        await self.send(Opcode.SMSG_INITIAL_SPELLS, w.data())
-        actions = await wdb.query("SELECT button, action, type FROM playercreateinfo_action"
-                                  " WHERE race = %s AND class = %s", (pl.race, pl.cls))
-        buttons = [0] * MAX_ACTION_BUTTONS
-        for r in actions:
-            if r["button"] < MAX_ACTION_BUTTONS:
-                buttons[r["button"]] = r["action"] | (r["type"] << 24)
-        await self.send(Opcode.SMSG_ACTION_BUTTONS, struct.pack("<%dI" % MAX_ACTION_BUTTONS, *buttons))
+        # 4. Sorts de depart (livre de sorts) et barre d'action (voir spells.py)
+        known_spells = await spells.initial_spells(self, pl.race, pl.cls)
+        await spells.send_initial_spells(self, known_spells)
+        await spells.send_action_buttons(self, c)
         # 5. Reputations (64 factions, toutes neutres pour l'instant)
         await self.send(Opcode.SMSG_INITIALIZE_FACTIONS, struct.pack("<I", 64) + bytes(64 * 5))
         # 6. Heure du monde et vitesse du temps
@@ -378,6 +369,9 @@ class WorldSession:
         # 7. LE paquet : le joueur lui-meme, avec ses 1282 champs (seuls les non nuls sont envoyes)
         values = await build_player_values(pl, gd, wdb)
         values.set_uint32(F.PLAYER_FIELD_COINAGE, c["money"])
+        # Les competences sont des champs du joueur, pas des paquets
+        self.skills = await spells.initial_skills(self, pl.race, pl.cls, pl.level)
+        spells.apply_skills(values, self.skills)
         pl.values = values
         # Les objets : chacun est un objet du jeu ; le joueur ne garde que leurs guids et
         # le modele des objets equipes (que verront les autres joueurs)
@@ -407,6 +401,8 @@ class WorldSession:
         for packet in update_packets(equipped_blocks + [player_block] + bag_blocks):
             await self.send(Opcode.SMSG_UPDATE_OBJECT, packet)
         await self.send(Opcode.SMSG_INIT_WORLD_STATES, PacketWriter().uint32(pl.map).uint32(pl.zone).uint16(0).data())
+        # Ce que le personnage a le droit d'equiper (sinon tout est rouge chez les marchands)
+        await spells.send_proficiencies(self, *spells.proficiencies(gd, known_spells))
 
         # 8. Premiere connexion : la cinematique d'introduction de la race
         if c["first_login"]:

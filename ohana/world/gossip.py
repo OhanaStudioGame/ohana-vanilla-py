@@ -189,9 +189,9 @@ async def handle_npc_text_query(s: "WorldSession", p: PacketReader):
                 w.uint32(0).uint32(0)
     else:
         for o in options:
-            # Langue 0 (universelle) au lieu de o["lang"] : le client brouille un texte en Commun (7) tant que
-            # le joueur n'a pas la competence « Langue : commun » dans ses champs. On l'enverra avec les competences.
-            w.float(o["prob"]).cstring(o["t0"] or o["t1"]).cstring(o["t1"] or o["t0"]).uint32(0)
+            # La vraie langue : depuis l'etape 8 le joueur a ses competences de langue, le client
+            # ne brouille plus que les langues qu'il ne connait pas (un humain qui lit du darnassien...)
+            w.float(o["prob"]).cstring(o["t0"] or o["t1"]).cstring(o["t1"] or o["t0"]).uint32(o["lang"])
             for delay, emote in o["emotes"]:
                 w.uint32(delay).uint32(emote)
     await s.send(Opcode.SMSG_NPC_TEXT_UPDATE, w.data())

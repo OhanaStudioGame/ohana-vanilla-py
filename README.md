@@ -17,7 +17,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 5 | Peupler le monde : les PNJ de la base `classicmangos` | ✅ |
 | 6 | Équipement de départ : objets, inventaire, fiches d'objets | ✅ |
 | 7 | Dialogues, textes des PNJ, vendeurs (achat, vente), argent | ✅ |
-| 8 | Gérer l'inventaire, PNJ qui bougent, combat… | à venir |
+| 8 | Compétences, maîtrises d'armes et d'armures, barre d'action sauvegardée | ✅ |
+| 9 | Gérer l'inventaire, PNJ qui bougent, combat… | à venir |
 
 ## Installation
 
@@ -54,7 +55,7 @@ d'action de départ. La cinématique de la race se lance à la première connexi
 sauvegardée quand tu quittes le jeu.
 
 **À plusieurs :** lance deux clients avec deux comptes (`python tools/account.py create NOM MOTDEPASSE`).
-Les joueurs à moins de 100 mètres se voient bouger, s'asseoir et discuter. Commandes en jeu : `.aide`, `.gps`, `.qui`, `.argent <pièces d'or>`.
+Les joueurs à moins de 100 mètres se voient bouger, s'asseoir et discuter. Commandes en jeu : `.aide`, `.gps`, `.qui`, `.argent <pièces d'or>`, `.competences`.
 
 Le serveur lit aussi les DBC extraits par CMaNGOS (`dbc_path` dans `config.toml`) pour les races,
 les classes et les modèles 3D.
@@ -100,6 +101,7 @@ ohana/
     items.py           les objets : équipement de départ, champs, fiches d'objets
     inventory.py       l'inventaire en jeu : ajouter, empiler, retirer, argent
     gossip.py          dialogues, textes des PNJ, vendeurs
+    spells.py          sorts de départ, compétences, maîtrises, barre d'action
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -286,3 +288,33 @@ donne 5 pièces d'or pour tester.
 
 **Pas encore géré** : le rachat (buyback), les stocks limités, les remises de réputation, la réparation, les quêtes,
 les maîtres de classe et l'aubergiste.
+
+## Notes de cours : sorts, compétences et maîtrises
+
+Trois notions que le client range chacune à sa place :
+
+| Quoi | Où dans la base CMaNGOS | Comment le client le reçoit |
+|---|---|---|
+| **Sorts connus** (livre de sorts) | `playercreateinfo_spell` | paquet `SMSG_INITIAL_SPELLS` à la connexion |
+| **Compétences** (Dagues 1/5, Langue : commun 300/300…) | `playercreateinfo_skills` + `SkillLine.dbc` | **des champs du joueur** : `PLAYER_SKILL_INFO_1_1` |
+| **Maîtrises** (ce qu'on peut équiper) | sorts passifs à effet 60 dans `Spell.dbc` | paquet `SMSG_SET_PROFICIENCY` |
+
+**Les compétences sont des champs.** 128 emplacements de 3 champs : `id | palier << 16`, `valeur | max << 16`,
+bonus. La plage dépend de la catégorie de la compétence dans `SkillLine.dbc` : une langue vaut 300/300,
+une arme 1/(niveau × 5), une spécialisation de classe a son maximum tout de suite… (`GetSkillRangeType` de CMaNGOS).
+Le client s'en sert pour les **langues** : sans « Langue : commun », un humain lisait le texte d'Argus en charabia.
+
+**Les maîtrises viennent des sorts.** « Dagues » (1180), « Cuir » (9077), « Tissu » (9078) sont des sorts passifs
+dont un effet vaut 60 (*maîtrise*). Leur colonne `EquippedItemClass` (2 arme, 4 armure) et leur masque de
+sous-classes (dague = bit 15, cuir = bit 2…) donnent ce que le personnage peut porter.
+Le serveur les additionne et envoie deux `SMSG_SET_PROFICIENCY`. Sans elles, tout est rouge chez les marchands.
+Un voleur humain débutant ne sait manier que les dagues et les armes de jet : les épées s'apprennent chez le maître.
+
+**Spell.dbc fait 16 Mo** (22 357 sorts × 173 champs). Le lecteur DBC ne décode plus tout au démarrage :
+il note où commence chaque ligne et la décode la première fois qu'on la demande.
+
+**La barre d'action** est sauvegardée (table `action_buttons`) : `CMSG_SET_ACTION_BUTTON` envoie le numéro du bouton
+et `action | type << 24` (0 sort, 64 macro, 128 objet), ou 0 pour vider le bouton.
+
+**Lancer un sort** envoie `CMSG_CAST_SPELL`. Comme les sorts ne sont pas encore programmés, le serveur répond
+`SMSG_CAST_RESULT` « échec : pas encore prêt », sinon le client attendrait une réponse.

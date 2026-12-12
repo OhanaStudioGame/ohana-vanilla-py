@@ -20,8 +20,13 @@ class GameData:
         self.display_info = DBCFile(p / "CreatureDisplayInfo.dbc")
         self.model_data = DBCFile(p / "CreatureModelData.dbc")
         self.start_outfits = list(DBCFile(p / "CharStartOutfit.dbc"))
-        log.info("DBC charges depuis %s (%d races, %d classes, %d modeles)", p, self.races.count,
-                 self.classes.count, self.display_info.count)
+        # Sorts et competences (etape 8)
+        self.spells = DBCFile(p / "Spell.dbc")
+        self.skill_lines = DBCFile(p / "SkillLine.dbc")
+        self.skill_tiers = DBCFile(p / "SkillTiers.dbc")
+        self.skill_race_class = list(DBCFile(p / "SkillRaceClassInfo.dbc"))
+        log.info("DBC charges depuis %s (%d races, %d classes, %d modeles, %d sorts)", p, self.races.count,
+                 self.classes.count, self.display_info.count, self.spells.count)
 
     # ChrRaces.dbc : 2 = faction, 4 = modele homme, 5 = modele femme, 16 = cinematique, 17+2 = nom frFR
     def race_faction(self, race: int) -> int:

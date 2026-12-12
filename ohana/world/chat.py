@@ -100,10 +100,13 @@ async def handle_command(s: "WorldSession", line: str) -> bool:
     gd = s.server.gamedata
 
     if cmd in ("aide", "help"):
-        await system_message(s, "Commandes : .aide  .gps  .qui  .argent <pieces d'or>")
+        await system_message(s, "Commandes : .aide  .gps  .qui  .argent <pieces d'or>  .competences")
     elif cmd in ("argent", "money"):
         from .gossip import command_money          # import ici pour eviter un import circulaire
         await command_money(s, parts[1:])
+    elif cmd in ("competences", "skills"):
+        from .spells import command_skills
+        await command_skills(s)
     elif cmd == "gps":
         await system_message(s, "Carte %d, zone %d : X %.2f  Y %.2f  Z %.2f  orientation %.2f"
                              % (me.map, me.zone, me.x, me.y, me.z, me.o))

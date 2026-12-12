@@ -44,12 +44,20 @@ CREATE TABLE IF NOT EXISTS items (
     count  INTEGER NOT NULL DEFAULT 1,
     UNIQUE (owner, slot)
 );
+
+CREATE TABLE IF NOT EXISTS action_buttons (
+    owner   INTEGER NOT NULL,                      -- guid du personnage
+    button  INTEGER NOT NULL,                      -- 0-119 (10 barres de 12 boutons)
+    packed  INTEGER NOT NULL,                      -- action | (type << 24) : 0 sort, 64 macro, 128 objet
+    PRIMARY KEY (owner, button)
+);
 """
 
 # Colonnes ajoutees apres coup : la base existante est mise a jour toute seule au demarrage
 MIGRATIONS = [
     ("characters", "outfit_given", "INTEGER NOT NULL DEFAULT 0"),
     ("characters", "money", "INTEGER NOT NULL DEFAULT 0"),           # en pieces de cuivre
+    ("characters", "actions_init", "INTEGER NOT NULL DEFAULT 0"),    # barre d'action de depart deja posee
 ]
 
 
@@ -105,6 +113,7 @@ class CharacterDB:
 
     async def delete(self, guid: int) -> None:
         await asyncio.to_thread(self._run, "DELETE FROM items WHERE owner = ?", (guid,), False)
+        await asyncio.to_thread(self._run, "DELETE FROM action_buttons WHERE owner = ?", (guid,), False)
         await asyncio.to_thread(self._run, "DELETE FROM characters WHERE guid = ?", (guid,), False)
 
     # ------------------------------------------------------------------ objets
@@ -136,3 +145,19 @@ class CharacterDB:
             await asyncio.to_thread(self._run, "INSERT INTO items (owner, slot, entry, count) VALUES (?, ?, ?, ?)",
                                     (owner, slot, entry, count), False)
         await asyncio.to_thread(self._run, "UPDATE characters SET outfit_given = 1 WHERE guid = ?", (owner,), False)
+
+    # ------------------------------------------------------------------ barre d'action
+    async def action_buttons(self, owner: int) -> dict[int, int]:
+        rows = await asyncio.to_thread(self._run, "SELECT button, packed FROM action_buttons WHERE owner = ?", (owner,))
+        return {r["button"]: r["packed"] for r in rows}
+
+    async def set_action_button(self, owner: int, button: int, packed: int) -> None:
+        if packed:
+            await asyncio.to_thread(self._run, "INSERT OR REPLACE INTO action_buttons (owner, button, packed)"
+                                    " VALUES (?, ?, ?)", (owner, button, packed), False)
+        else:
+            await asyncio.to_thread(self._run, "DELETE FROM action_buttons WHERE owner = ? AND button = ?",
+                                    (owner, button), False)
+
+    async def set_actions_init_done(self, guid: int) -> None:
+        await asyncio.to_thread(self._run, "UPDATE characters SET actions_init = 1 WHERE guid = ?", (guid,), False)
