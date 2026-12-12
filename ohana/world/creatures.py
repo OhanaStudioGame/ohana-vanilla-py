@@ -39,7 +39,17 @@ class Creature:
     y: float
     z: float
     o: float
+    spawntime: int = 300          # secondes avant de reapparaitre apres la mort
     values: UpdateValues | None = field(default=None, repr=False)
+    # --- etat de combat (etape 10, voir combat.py)
+    home: tuple | None = None     # position d'origine (pour revenir apres un combat)
+    target: int = 0               # guid du joueur attaque
+    swing: float = 0.0            # millisecondes avant le prochain coup
+    dead: bool = False
+    evading: bool = False         # retourne a sa place (invulnerable)
+    tapper: int = 0               # premier joueur a l'avoir frappe : il aura l'experience
+    move: tuple | None = None     # deplacement en cours : (debut, x0, y0, z0, x1, y1, z1, duree en s)
+    last_dest: tuple | None = None
 
     @property
     def guid(self) -> int:
@@ -59,13 +69,14 @@ class CreatureManager:
     # ------------------------------------------------------------------ chargement
     async def load(self):
         rows = await self.db.query(
-            "SELECT c.guid, c.id, c.map, c.position_x, c.position_y, c.position_z, c.orientation FROM creature c"
+            "SELECT c.guid, c.id, c.map, c.position_x, c.position_y, c.position_z, c.orientation, c.spawntimesecsmin"
+            " FROM creature c"
             " LEFT JOIN game_event_creature e ON e.guid = c.guid"
             " LEFT JOIN pool_creature p ON p.guid = c.guid"
             " WHERE e.guid IS NULL AND p.guid IS NULL")
         for r in rows:
             c = Creature(r["guid"], r["id"], r["map"], float(r["position_x"]), float(r["position_y"]),
-                         float(r["position_z"]), float(r["orientation"]))
+                         float(r["position_z"]), float(r["orientation"]), int(r["spawntimesecsmin"] or 300))
             self.grid[self.cell(c.map, c.x, c.y)].append(c)
             self.by_guid[c.guid] = c
         for r in await self.db.query("SELECT entry, mount, sheath_state, emote FROM creature_template_addon"):
@@ -77,6 +88,14 @@ class CreatureManager:
     @staticmethod
     def cell(map_id: int, x: float, y: float) -> tuple:
         return map_id, math.floor(x / CELL), math.floor(y / CELL)
+
+    def relocate(self, c: Creature, x: float, y: float, z: float):
+        """Deplace une creature, en changeant de case de grille si besoin."""
+        old, new = self.cell(c.map, c.x, c.y), self.cell(c.map, x, y)
+        c.x, c.y, c.z = x, y, z
+        if old != new:
+            self.grid[old].remove(c)
+            self.grid[new].append(c)
 
     def nearby(self, map_id: int, x: float, y: float, z: float, dist: float) -> list[Creature]:
         """Creatures a moins de `dist` metres : on ne fouille que les cases voisines."""

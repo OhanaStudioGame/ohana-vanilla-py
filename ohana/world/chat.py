@@ -100,10 +100,13 @@ async def handle_command(s: "WorldSession", line: str) -> bool:
     gd = s.server.gamedata
 
     if cmd in ("aide", "help"):
-        await system_message(s, "Commandes : .aide  .gps  .qui  .argent <pieces d'or>  .competences")
+        await system_message(s, "Commandes : .aide  .gps  .qui  .argent <pieces d'or>  .competences  .niveau <n>")
     elif cmd in ("argent", "money"):
         from .gossip import command_money          # import ici pour eviter un import circulaire
         await command_money(s, parts[1:])
+    elif cmd in ("niveau", "level"):
+        from .combat import command_level
+        await command_level(s, parts[1:])
     elif cmd in ("competences", "skills"):
         from .spells import command_skills
         await command_skills(s)

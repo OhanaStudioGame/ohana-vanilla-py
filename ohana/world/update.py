@@ -70,6 +70,9 @@ class UpdateValues:
     def get(self, index: int) -> int:
         return self.values.get(index, 0)
 
+    def get_float(self, index: int) -> float:
+        return struct.unpack("<f", struct.pack("<I", self.get(index)))[0]
+
     def set_byte(self, index: int, byte_pos: int, value: int):
         cur = self.get(index) & ~(0xFF << (byte_pos * 8))
         self.set_uint32(index, cur | ((value & 0xFF) << (byte_pos * 8)))

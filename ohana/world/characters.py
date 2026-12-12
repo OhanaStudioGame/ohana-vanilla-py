@@ -58,6 +58,7 @@ MIGRATIONS = [
     ("characters", "outfit_given", "INTEGER NOT NULL DEFAULT 0"),
     ("characters", "money", "INTEGER NOT NULL DEFAULT 0"),           # en pieces de cuivre
     ("characters", "actions_init", "INTEGER NOT NULL DEFAULT 0"),    # barre d'action de depart deja posee
+    ("characters", "xp", "INTEGER NOT NULL DEFAULT 0"),              # experience dans le niveau actuel
 ]
 
 
@@ -148,6 +149,10 @@ class CharacterDB:
 
     async def delete_item(self, low: int) -> None:
         await asyncio.to_thread(self._run, "DELETE FROM items WHERE guid = ?", (low,), False)
+
+    async def set_level_xp(self, guid: int, level: int, xp: int) -> None:
+        await asyncio.to_thread(self._run, "UPDATE characters SET level = ?, xp = ? WHERE guid = ?",
+                                (level, xp, guid), False)
 
     async def set_money(self, guid: int, money: int) -> None:
         await asyncio.to_thread(self._run, "UPDATE characters SET money = ? WHERE guid = ?", (money, guid), False)

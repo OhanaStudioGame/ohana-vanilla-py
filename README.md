@@ -19,7 +19,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 7 | Dialogues, textes des PNJ, vendeurs (achat, vente), argent | ✅ |
 | 8 | Compétences, maîtrises d'armes et d'armures, barre d'action sauvegardée | ✅ |
 | 9 | Gérer l'inventaire : équiper, déplacer, empiler, séparer, détruire | ✅ |
-| 10 | Sacs, PNJ qui bougent, combat… | à venir |
+| 10 | Combat au corps à corps : attaque automatique, poursuite, mort, expérience, niveaux | ✅ |
+| 11 | Butin, monstres agressifs, sacs, sorts… | à venir |
 
 ## Installation
 
@@ -56,7 +57,7 @@ d'action de départ. La cinématique de la race se lance à la première connexi
 sauvegardée quand tu quittes le jeu.
 
 **À plusieurs :** lance deux clients avec deux comptes (`python tools/account.py create NOM MOTDEPASSE`).
-Les joueurs à moins de 100 mètres se voient bouger, s'asseoir et discuter. Commandes en jeu : `.aide`, `.gps`, `.qui`, `.argent <pièces d'or>`, `.competences`.
+Les joueurs à moins de 100 mètres se voient bouger, s'asseoir et discuter. Commandes en jeu : `.aide`, `.gps`, `.qui`, `.argent <pièces d'or>`, `.competences`, `.niveau <n>`.
 
 Le serveur lit aussi les DBC extraits par CMaNGOS (`dbc_path` dans `config.toml`) pour les races,
 les classes et les modèles 3D.
@@ -104,6 +105,7 @@ ohana/
     gossip.py          dialogues, textes des PNJ, vendeurs
     spells.py          sorts de départ, compétences, maîtrises, barre d'action
     equipment.py       gérer l'inventaire : équiper, déplacer, séparer, détruire
+    combat.py          combat au corps à corps, poursuite, mort, expérience, niveaux
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -351,3 +353,45 @@ Un objet « Lié quand équipé » reçoit le drapeau *lié* au moment où on l'
 dans une case encore occupée. On passe donc par des emplacements provisoires négatifs, dans une seule transaction.
 
 **Arme à deux mains** : comme dans le vrai jeu, l'objet de la main gauche retourne tout seul dans le sac.
+
+## Notes de cours : le combat
+
+**Le combat est une horloge.** Une boucle tourne toutes les 100 ms (`CombatManager.loop`). À chaque tour, le
+minuteur d'attaque de chaque combattant diminue ; à zéro, si la cible est à portée, un coup part et le minuteur
+repart à la vitesse de l'arme (2,00 = 2000 ms). La portée de mêlée = allonge de l'attaquant + allonge de la cible
++ 1,33 m (au moins 5 m), comme `CanReachWithMeleeAttack` de CMaNGOS.
+
+**Les paquets d'un combat :**
+
+| Paquet | Rôle |
+|---|---|
+| `CMSG_ATTACKSWING` / `CMSG_ATTACKSTOP` | le joueur lance / arrête l'attaque automatique |
+| `SMSG_ATTACKSTART` / `SMSG_ATTACKSTOP` | « A attaque B » / fin (dernier champ = 1 si la cible est morte) |
+| `SMSG_ATTACKERSTATEUPDATE` | un coup : degâts, touché / raté / critique (les chiffres qui sautent) |
+| `SMSG_ATTACKSWING_NOTINRANGE` | « Vous êtes trop loin » |
+| `SMSG_MONSTER_MOVE` | le monstre court : départ, durée, point d'arrivée (le client anime tout seul) |
+| `SMSG_LOG_XPGAIN` / `SMSG_LEVELUP_INFO` | expérience gagnée / nouveau niveau |
+| `CMSG_REPOP_REQUEST` | le bouton « Libérer l'esprit » |
+
+**La vie n'est qu'un champ** (`UNIT_FIELD_HEALTH`). Chaque coup la baisse et on envoie le nouveau chiffre à tous
+ceux qui voient la créature ; à 0 le client joue l'animation de mort. Les épées croisées du portrait, c'est le drapeau
+`UNIT_FLAG_IN_COMBAT`, et la cible d'une créature est dans `UNIT_FIELD_TARGET`.
+
+**Les dégâts du joueur** = dégâts de l'arme (`dmg_min1`/`dmg_max1`) + puissance d'attaque / 14 × vitesse.
+La puissance d'attaque dépend de la classe (voleur : force + agilité + niveau × 2 − 20).
+5 % de coups ratés, 5 % de critiques (× 2). La rage du guerrier monte avec les coups donnés et reçus.
+
+**Le monstre riposte** : il prend pour cible le premier qui le frappe, court vers lui (`SMSG_MONSTER_MOVE`, en ligne
+droite), frappe avec `MinMeleeDmg`-`MaxMeleeDmg`. S'il s'éloigne de plus de 40 m de chez lui, ou si sa cible meurt ou
+part, il **abandonne** : il rentre en courant, récupère toute sa vie, et ignore les coups pendant ce temps.
+
+**L'expérience** suit `MaNGOS::XP::Gain` : (niveau × 5 + 45), +5 % par niveau d'écart (jusqu'à +20 %) si le monstre
+est plus fort, moins s'il est plus faible, rien s'il est « gris », × 2,5 pour un élite. Au niveau suivant
+(`player_xp_for_level`), on recalcule caractéristiques, vie et mana (`player_levelstats`, `player_classlevelstats`),
+on remplit la vie, et les compétences d'armes montent à niveau × 5.
+
+**Mort et réapparition** : le corps reste jusqu'à la fin du délai `spawntimesecsmin` de la table `creature`, puis
+une créature neuve est recréée à sa place.
+
+**Simplifications** : pas d'esquive, de parade ni d'armure ; les monstres n'attaquent pas d'eux-mêmes ; pas de
+butin ; à la mort on ressuscite sur place avec la moitié de sa vie (pas de fantôme ni de cimetière).

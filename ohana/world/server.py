@@ -13,6 +13,7 @@ import time
 from ..config import ROOT
 from ..shared.database import Database
 from .characters import CharacterDB
+from .combat import CombatManager
 from .creatures import CreatureManager
 from .gamedata import GameData
 from .items import ItemManager
@@ -36,6 +37,7 @@ class WorldServer:
         self.started = time.monotonic()
         self.items = ItemManager(world_db, self.gamedata)
         self.world = World(self, float(self.wcfg.get("visibility_distance", 100)), CreatureManager(world_db))
+        self.combat = CombatManager(self)
 
     def uptime_ms(self) -> int:
         """Horloge du serveur en millisecondes (utilisee dans les paquets de mouvement)."""
@@ -71,6 +73,7 @@ class WorldServer:
         host = self.wcfg.get("bind", "0.0.0.0")
         port = int(self.wcfg.get("port", 8095))
         await self.world.creatures.load()
+        self.combat.start()
         server = await asyncio.start_server(self.handle_client, host, port)
         log.info("Serveur de monde a l'ecoute sur %s:%d", host, port)
         await self.register_realm()

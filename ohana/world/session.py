@@ -105,6 +105,13 @@ class WorldSession:
         self.skills = []                            # [(competence, palier, valeur, max)]
         self.known_spells = set()
         self.proficiency = (0, 0)                   # masques des sous-classes d'armes et d'armures
+        # combat (etape 10)
+        self.attacking = 0                          # guid de la creature attaquee
+        self.swing = 0.0                            # ms avant le prochain coup
+        self.notinrange = False
+        self.combat_until = 0.0
+        self.regen_at = 0.0
+        self.dead = False
         self.vendor = None                          # (guid du PNJ, articles de la boutique ouverte)
         self.opcode = 0                             # opcode du paquet en cours de traitement
         self._last_vis_check = (0.0, None)
@@ -124,6 +131,9 @@ class WorldSession:
             Opcode.CMSG_ITEM_QUERY_SINGLE: self.handle_item_query,
             Opcode.CMSG_GOSSIP_HELLO: lambda p: gossip.handle_gossip_hello(self, p),
             Opcode.CMSG_SET_ACTION_BUTTON: lambda p: spells.handle_set_action_button(self, p),
+            Opcode.CMSG_ATTACKSWING: lambda p: self.server.combat.handle_attack_swing(self, p),
+            Opcode.CMSG_ATTACKSTOP: lambda p: self.server.combat.handle_attack_stop(self, p),
+            Opcode.CMSG_REPOP_REQUEST: lambda p: self.server.combat.handle_repop_request(self, p),
             Opcode.CMSG_SWAP_INV_ITEM: lambda p: equipment.handle_swap_inv_item(self, p),
             Opcode.CMSG_SWAP_ITEM: lambda p: equipment.handle_swap_item(self, p),
             Opcode.CMSG_AUTOEQUIP_ITEM: lambda p: equipment.handle_autoequip_item(self, p),
@@ -379,6 +389,9 @@ class WorldSession:
         # 7. LE paquet : le joueur lui-meme, avec ses 1282 champs (seuls les non nuls sont envoyes)
         values = await build_player_values(pl, gd, wdb)
         values.set_uint32(F.PLAYER_FIELD_COINAGE, c["money"])
+        values.set_uint32(F.PLAYER_XP, c["xp"])
+        values.set_uint32(F.PLAYER_CHARACTER_POINTS1, max(0, pl.level - 9))
+        self.dead = False
         # Les competences sont des champs du joueur, pas des paquets
         self.skills = await spells.initial_skills(self, pl.race, pl.cls, pl.level)
         spells.apply_skills(values, self.skills)

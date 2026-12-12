@@ -71,6 +71,9 @@ class PacketReader:
     def uint32(self) -> int:
         return self._take("<I")
 
+    def uint64(self) -> int:
+        return self._take("<Q")
+
     def float(self) -> float:
         return self._take("<f")
 
