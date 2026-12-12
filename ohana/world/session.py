@@ -23,13 +23,14 @@ import unicodedata
 
 from ..auth import srp6
 from ..shared.bytebuf import PacketReader, PacketWriter
-from . import chat
+from . import chat, gossip
 from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
 from .player import Player, build_player_values
 from . import update_fields as F
 from .creatures import LOCALE_INDEX
+from .inventory import Inventory, InvItem
 from .items import EQUIPMENT_END, INVTYPE_AMMO, item_guid
 from .update import (UPDATEFLAG_ALL, UPDATEFLAG_HAS_POSITION, UPDATEFLAG_LIVING, UPDATEFLAG_SELF,
                      create_block, pack_guid, update_packets, values_update_packet)
@@ -100,6 +101,9 @@ class WorldSession:
         self.visible: set[int] = set()              # guids des joueurs que je vois
         self.visible_creatures: set[int] = set()    # guids des creatures que je vois
         self.locale = "enUS"
+        self.inventory = Inventory(self)
+        self.gossip = None                          # (guid du PNJ, choix du menu affiche)
+        self.vendor = None                          # (guid du PNJ, articles de la boutique ouverte)
         self.opcode = 0                             # opcode du paquet en cours de traitement
         self._last_vis_check = (0.0, None)
         self.handlers = {
@@ -116,6 +120,13 @@ class WorldSession:
             Opcode.CMSG_STANDSTATECHANGE: self.handle_standstate,
             Opcode.CMSG_CREATURE_QUERY: self.handle_creature_query,
             Opcode.CMSG_ITEM_QUERY_SINGLE: self.handle_item_query,
+            Opcode.CMSG_GOSSIP_HELLO: lambda p: gossip.handle_gossip_hello(self, p),
+            Opcode.CMSG_GOSSIP_SELECT_OPTION: lambda p: gossip.handle_gossip_select(self, p),
+            Opcode.CMSG_NPC_TEXT_QUERY: lambda p: gossip.handle_npc_text_query(self, p),
+            Opcode.CMSG_LIST_INVENTORY: lambda p: gossip.handle_list_inventory(self, p),
+            Opcode.CMSG_BUY_ITEM: lambda p: gossip.handle_buy_item(self, p),
+            Opcode.CMSG_BUY_ITEM_IN_SLOT: lambda p: gossip.handle_buy_item_in_slot(self, p),
+            Opcode.CMSG_SELL_ITEM: lambda p: gossip.handle_sell_item(self, p),
         }
         # Tous les MSG_MOVE_* envoyes par le client ont le meme contenu : on suit la position du joueur
         for op in Opcode:
@@ -366,6 +377,7 @@ class WorldSession:
                         struct.pack("<If", time_bit_fields(time.time()), 0.01666667))
         # 7. LE paquet : le joueur lui-meme, avec ses 1282 champs (seuls les non nuls sont envoyes)
         values = await build_player_values(pl, gd, wdb)
+        values.set_uint32(F.PLAYER_FIELD_COINAGE, c["money"])
         pl.values = values
         # Les objets : chacun est un objet du jeu ; le joueur ne garde que leurs guids et
         # le modele des objets equipes (que verront les autres joueurs)
@@ -374,6 +386,7 @@ class WorldSession:
         await mgr.load_templates(it["entry"] for it in items)
         equipped_blocks, bag_blocks = [], []
         now = self.server.uptime_ms()
+        self.inventory.items.clear()
         for it in items:
             if it["entry"] not in mgr.templates:
                 continue
@@ -383,8 +396,10 @@ class WorldSession:
                 values.set_uint32(F.PLAYER_VISIBLE_ITEM_1_0 + F.VISIBLE_ITEM_STRIDE * it["slot"], it["entry"])
             elif mgr.templates[it["entry"]]["InventoryType"] == INVTYPE_AMMO:
                 values.set_uint32(F.PLAYER_AMMO_ID, it["entry"])
-            block = create_block(ig, TYPEID_ITEM, UPDATEFLAG_ALL, (0, 0, 0, 0), now,
-                                 mgr.build_values(it["guid"], it["entry"], it["count"], guid))
+            inv_item = InvItem(it["guid"], it["slot"], it["entry"], it["count"],
+                               mgr.build_values(it["guid"], it["entry"], it["count"], guid))
+            self.inventory.items[it["slot"]] = inv_item
+            block = create_block(ig, TYPEID_ITEM, UPDATEFLAG_ALL, (0, 0, 0, 0), now, inv_item.values)
             (equipped_blocks if it["slot"] < EQUIPMENT_END else bag_blocks).append(block)
         flags = UPDATEFLAG_SELF | UPDATEFLAG_ALL | UPDATEFLAG_LIVING | UPDATEFLAG_HAS_POSITION
         player_block = create_block(guid, TYPEID_PLAYER, flags, (pl.x, pl.y, pl.z, pl.o), now, values)

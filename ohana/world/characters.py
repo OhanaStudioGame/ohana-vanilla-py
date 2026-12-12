@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS items (
 # Colonnes ajoutees apres coup : la base existante est mise a jour toute seule au demarrage
 MIGRATIONS = [
     ("characters", "outfit_given", "INTEGER NOT NULL DEFAULT 0"),
+    ("characters", "money", "INTEGER NOT NULL DEFAULT 0"),           # en pieces de cuivre
 ]
 
 
@@ -116,6 +117,19 @@ class CharacterDB:
         marks = ", ".join("?" for _ in owners)
         return await asyncio.to_thread(self._run, "SELECT * FROM items WHERE slot < 20 AND owner IN (%s)" % marks,
                                        tuple(owners))
+
+    async def insert_item(self, owner: int, slot: int, entry: int, count: int) -> int:
+        return await asyncio.to_thread(self._run, "INSERT INTO items (owner, slot, entry, count) VALUES (?, ?, ?, ?)",
+                                       (owner, slot, entry, count), False)
+
+    async def set_item_count(self, low: int, count: int) -> None:
+        await asyncio.to_thread(self._run, "UPDATE items SET count = ? WHERE guid = ?", (count, low), False)
+
+    async def delete_item(self, low: int) -> None:
+        await asyncio.to_thread(self._run, "DELETE FROM items WHERE guid = ?", (low,), False)
+
+    async def set_money(self, guid: int, money: int) -> None:
+        await asyncio.to_thread(self._run, "UPDATE characters SET money = ? WHERE guid = ?", (money, guid), False)
 
     async def give_items(self, owner: int, placed: list[tuple[int, int, int]]) -> None:
         for slot, entry, count in placed:

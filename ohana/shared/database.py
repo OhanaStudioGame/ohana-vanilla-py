@@ -37,7 +37,8 @@ class Database:
         with self._lock:
             with self._connection().cursor() as cur:
                 cur.execute(sql, args)
-                return cur.fetchall() if fetch else cur.rowcount
+                # fetchall() renvoie un tuple vide () quand il n'y a aucune ligne : on force une vraie liste
+                return list(cur.fetchall()) if fetch else cur.rowcount
 
     async def query(self, sql: str, args=None) -> list[dict]:
         """SELECT -> liste de dictionnaires. Toujours passer les valeurs via args (%s), jamais par concatenation."""

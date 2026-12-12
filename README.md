@@ -16,7 +16,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 4 | Déplacements, chat, plusieurs joueurs | ✅ |
 | 5 | Peupler le monde : les PNJ de la base `classicmangos` | ✅ |
 | 6 | Équipement de départ : objets, inventaire, fiches d'objets | ✅ |
-| 7 | Dialogues, vendeurs, PNJ qui bougent, combat… | à venir |
+| 7 | Dialogues, textes des PNJ, vendeurs (achat, vente), argent | ✅ |
+| 8 | Gérer l'inventaire, PNJ qui bougent, combat… | à venir |
 
 ## Installation
 
@@ -53,7 +54,7 @@ d'action de départ. La cinématique de la race se lance à la première connexi
 sauvegardée quand tu quittes le jeu.
 
 **À plusieurs :** lance deux clients avec deux comptes (`python tools/account.py create NOM MOTDEPASSE`).
-Les joueurs à moins de 100 mètres se voient bouger, s'asseoir et discuter. Commandes en jeu : `.aide`, `.gps`, `.qui`.
+Les joueurs à moins de 100 mètres se voient bouger, s'asseoir et discuter. Commandes en jeu : `.aide`, `.gps`, `.qui`, `.argent <pièces d'or>`.
 
 Le serveur lit aussi les DBC extraits par CMaNGOS (`dbc_path` dans `config.toml`) pour les races,
 les classes et les modèles 3D.
@@ -97,6 +98,8 @@ ohana/
     chat.py            /dire, /crier, /e, /chuchoter et les commandes (.aide, .gps, .qui)
     creatures.py       les PNJ : grille spatiale, modèles, noms traduits
     items.py           les objets : équipement de départ, champs, fiches d'objets
+    inventory.py       l'inventaire en jeu : ajouter, empiler, retirer, argent
+    gossip.py          dialogues, textes des PNJ, vendeurs
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -253,3 +256,33 @@ de dessiner ta tenue sans connaître tes objets.
 **La migration de la base.** La colonne `outfit_given` a été ajoutée après coup. Au démarrage, `characters.py`
 regarde les colonnes existantes (`PRAGMA table_info`) et ajoute celles qui manquent. Les personnages déjà
 créés reçoivent leur équipement à leur prochaine connexion.
+
+## Notes de cours : dialogues et vendeurs
+
+**Le clic droit.** Sur un PNJ qui a le drapeau « dialogue », le client envoie `CMSG_GOSSIP_HELLO`. Le serveur répond
+`SMSG_GOSSIP_MESSAGE` : un **numéro de texte** et la **liste des choix**. Le texte n'est pas dans ce paquet :
+le client le demande ensuite avec `CMSG_NPC_TEXT_QUERY`, comme pour les noms de PNJ.
+
+**Les tables.** `creature_template.GossipMenuId` → `gossip_menu` (le texte) + `gossip_menu_option` (les choix).
+Les choix du menu **0** sont les choix par défaut de tous les PNJ (« Je voudrais regarder vos articles », etc.).
+Chaque choix a un type (`option_id` : 1 dialogue, 3 vendeur, 5 maître de classe…) et n'apparaît que si le PNJ
+a le drapeau correspondant (`npc_option_npcflag`). On ignore encore les conditions (`condition_id`) : les choix
+qui en ont une sont cachés.
+
+**Deux sources de textes.** CMaNGOS range les textes soit dans `npc_text` (traductions dans `locales_npc_text`),
+soit dans `npc_text_broadcast_text` → `broadcast_text` (traductions dans `broadcast_text_locale`).
+Le serveur regarde les deux.
+
+**Le commerce.**
+- `CMSG_LIST_INVENTORY` → `SMSG_LIST_INVENTORY` : les articles de `npc_vendor` et `npc_vendor_template`.
+- `CMSG_BUY_ITEM` : prix = `BuyPrice` × lots, quantité = `BuyCount` × lots. On remplit d'abord les piles existantes,
+  puis on ouvre de nouvelles cases. Le serveur répond `SMSG_BUY_ITEM`, puis `SMSG_ITEM_PUSH_RESULT`
+  (le message « Vous recevez : … »).
+- `CMSG_SELL_ITEM` : l'objet est détruit (`SMSG_DESTROY_OBJECT`) et l'argent ajouté (`SellPrice` × quantité).
+
+**L'argent** est un simple champ du joueur, `PLAYER_FIELD_COINAGE`, en pièces de cuivre (1 po = 100 pa = 10 000 pc).
+Chaque changement part dans un bloc de valeurs. Le personnage démarre à 0, comme chez Blizzard : `.argent 5`
+donne 5 pièces d'or pour tester.
+
+**Pas encore géré** : le rachat (buyback), les stocks limités, les remises de réputation, la réparation, les quêtes,
+les maîtres de classe et l'aubergiste.
