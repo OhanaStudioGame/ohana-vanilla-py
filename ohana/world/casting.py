@@ -14,6 +14,7 @@ TOUT EST DANS Spell.dbc (22 357 sorts). Les colonnes utiles ici :
 
 LE PARCOURS D'UN SORT
   CMSG_CAST_SPELL (sort, cibles)
+    -> SMSG_CAST_RESULT est TOUJOURS envoye : statut 2 + raison si echec, statut 0 si le sort part
     -> verifications : connu, pas en recharge, assez de mana/rage/energie, cible valide et a portee
     -> refus : SMSG_CAST_RESULT avec la raison (le client affiche « Pas assez de mana », « Hors de portee »...)
     -> temps d'incantation : SMSG_SPELL_START (la barre d'incantation) ; bouger = interrompu (SMSG_SPELL_FAILURE)
@@ -363,6 +364,9 @@ async def pay_and_cooldown(s: "WorldSession", sid: int, row):
 
 async def send_spell_go(s: "WorldSession", sid: int, target: tuple):
     pl = s.player
+    # D'abord la confirmation au lanceur : SMSG_CAST_RESULT avec le statut 0 (« reussi »).
+    # Le client 1.12 l'attend pour sortir de l'etat « en train d'incanter » (sinon la barre reste bloquee).
+    await s.send(Opcode.SMSG_CAST_RESULT, struct.pack("<IB", sid, 0))
     tg = unit_guid(target)
     data = pack_guid(pl.guid) + pack_guid(pl.guid) + struct.pack("<IH", sid, 0x100)
     data += struct.pack("<BQB", 1, tg, 0)                              # 1 cible touchee, 0 ratee
