@@ -19,6 +19,7 @@ class GameData:
         self.classes = DBCFile(p / "ChrClasses.dbc")
         self.display_info = DBCFile(p / "CreatureDisplayInfo.dbc")
         self.model_data = DBCFile(p / "CreatureModelData.dbc")
+        self.start_outfits = list(DBCFile(p / "CharStartOutfit.dbc"))
         log.info("DBC charges depuis %s (%d races, %d classes, %d modeles)", p, self.races.count,
                  self.classes.count, self.display_info.count)
 

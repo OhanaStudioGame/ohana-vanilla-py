@@ -35,7 +35,8 @@ class Player:
 # Champs prives : envoyes au joueur lui-meme, jamais aux autres (CMaNGOS fait pareil avec ses UF_FLAG_PRIVATE)
 PRIVATE_FIELDS = {F.UNIT_FIELD_STAT0 + i for i in range(5)} | {
     F.UNIT_FIELD_BASE_HEALTH, F.UNIT_FIELD_BASE_MANA, F.PLAYER_XP, F.PLAYER_NEXT_LEVEL_XP,
-    F.PLAYER_FIELD_COINAGE, F.PLAYER_FIELD_WATCHED_FACTION_INDEX}
+    F.PLAYER_FIELD_COINAGE, F.PLAYER_FIELD_WATCHED_FACTION_INDEX, F.PLAYER_AMMO_ID} | {
+    F.PLAYER_FIELD_INV_SLOT_HEAD + i for i in range(2 * 39)}     # les guids de tes objets : prives
 
 
 def health_from_stamina(sta: int) -> int:

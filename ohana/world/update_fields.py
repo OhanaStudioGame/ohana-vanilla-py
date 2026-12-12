@@ -14,6 +14,17 @@ OBJECT_FIELD_ENTRY = 0x03
 OBJECT_FIELD_SCALE_X = 0x04        # flottant
 OBJECT_END = 0x06
 
+# --- Item (objets)
+ITEM_FIELD_OWNER = OBJECT_END + 0x00             # 2 champs : guid du joueur proprietaire
+ITEM_FIELD_CONTAINED = OBJECT_END + 0x02         # 2 champs : guid du conteneur (le joueur ou un sac)
+ITEM_FIELD_STACK_COUNT = OBJECT_END + 0x08
+ITEM_FIELD_DURATION = OBJECT_END + 0x09
+ITEM_FIELD_SPELL_CHARGES = OBJECT_END + 0x0A     # 5 champs
+ITEM_FIELD_FLAGS = OBJECT_END + 0x0F
+ITEM_FIELD_DURABILITY = OBJECT_END + 0x28
+ITEM_FIELD_MAXDURABILITY = OBJECT_END + 0x29
+ITEM_END = OBJECT_END + 0x2A
+
 # --- Unit
 UNIT_FIELD_HEALTH = OBJECT_END + 0x10
 UNIT_FIELD_POWER1 = OBJECT_END + 0x11      # mana
@@ -51,17 +62,23 @@ PLAYER_FLAGS = UNIT_END + 0x02
 PLAYER_BYTES = UNIT_END + 0x05                  # peau, visage, coiffure, couleur des cheveux
 PLAYER_BYTES_2 = UNIT_END + 0x06                # pilosite faciale, ..., etat de repos
 PLAYER_BYTES_3 = UNIT_END + 0x07                # sexe, ivresse
+PLAYER_VISIBLE_ITEM_1_0 = UNIT_END + 0x48           # modele de l'objet equipe ; 12 champs par emplacement
+VISIBLE_ITEM_STRIDE = 12
+PLAYER_FIELD_INV_SLOT_HEAD = UNIT_END + 0x12A       # 2 champs (un guid) par emplacement, de 0 a 38
 PLAYER_XP = UNIT_END + 0x210
 PLAYER_NEXT_LEVEL_XP = UNIT_END + 0x211
 PLAYER_FIELD_COINAGE = UNIT_END + 0x3DC
+PLAYER_AMMO_ID = UNIT_END + 0x40B
 PLAYER_FIELD_WATCHED_FACTION_INDEX = UNIT_END + 0x431
 PLAYER_END = UNIT_END + 0x446
 
 # Types d'objets
+TYPEID_ITEM = 1
 TYPEID_UNIT = 3
 TYPEID_PLAYER = 4
+HIGHGUID_ITEM = 0x4000            # guid d'un objet = 4000 << 48 | numero
 HIGHGUID_UNIT = 0xF130            # guid d'une creature = F130 << 48 | entree << 24 | numero d'apparition
-TYPEMASK_OBJECT, TYPEMASK_UNIT, TYPEMASK_PLAYER = 0x01, 0x08, 0x10
+TYPEMASK_OBJECT, TYPEMASK_ITEM, TYPEMASK_UNIT, TYPEMASK_PLAYER = 0x01, 0x02, 0x08, 0x10
 
 # Drapeaux
 UNIT_FLAG_PLAYER_CONTROLLED = 0x08

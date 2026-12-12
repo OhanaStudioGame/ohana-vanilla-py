@@ -15,7 +15,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 3 | Entrée dans le monde (`SMSG_UPDATE_OBJECT`) | ✅ |
 | 4 | Déplacements, chat, plusieurs joueurs | ✅ |
 | 5 | Peupler le monde : les PNJ de la base `classicmangos` | ✅ |
-| 6 | Équipement de départ, dialogues, combat… | à venir |
+| 6 | Équipement de départ : objets, inventaire, fiches d'objets | ✅ |
+| 7 | Dialogues, vendeurs, PNJ qui bougent, combat… | à venir |
 
 ## Installation
 
@@ -95,6 +96,7 @@ ohana/
     world.py           le monde partagé : qui est en jeu, qui voit qui
     chat.py            /dire, /crier, /e, /chuchoter et les commandes (.aide, .gps, .qui)
     creatures.py       les PNJ : grille spatiale, modèles, noms traduits
+    items.py           les objets : équipement de départ, champs, fiches d'objets
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -223,3 +225,31 @@ quand on change les traductions.
 
 **Ce qui est laissé de côté** : les PNJ d'événements (`game_event_creature`), les apparitions tirées
 au sort (`pool_creature`), les armes en main, les déplacements et les dialogues. Ce seront les prochaines étapes.
+
+## Notes de cours : les objets
+
+**D'où vient l'équipement de départ.** `CharStartOutfit.dbc` contient une ligne par combinaison race/classe/sexe,
+avec jusqu'à 12 objets. La table `playercreateinfo_item` de CMaNGOS en ajoute quelques-uns. Chaque objet est
+équipé s'il le peut, sinon il est rangé dans le sac à dos. Comme dans CMaNGOS, la nourriture est donnée
+par 4 et la boisson par 2.
+
+**Piège du DBC.** Dans `CharStartOutfit.dbc`, la race, la classe, le sexe et la tenue sont 4 champs d'**un octet**.
+L'en-tête annonce donc 41 champs pour des enregistrements de 152 octets. Le lecteur découpe désormais
+selon la taille réelle (voir `dbc.py`).
+
+**Un objet est un objet du jeu.** Chaque objet a son GUID (`0x4000 << 48 | numéro`) et ses champs
+(propriétaire, quantité, durabilité, charges, « lié »). Le client en reçoit un bloc de création
+`TYPEID_ITEM` dans `SMSG_UPDATE_OBJECT`, dans l'ordre de CMaNGOS : objets équipés, le joueur, puis le reste.
+
+**Ce que garde le joueur.** Pour chaque emplacement (0 à 38), le GUID de l'objet qui s'y trouve
+(`PLAYER_FIELD_INV_SLOT_HEAD`, champs privés). Pour les emplacements équipés, le numéro du modèle de l'objet
+(`PLAYER_VISIBLE_ITEM_x_0`, champs publics). C'est ce second champ qui permet aux **autres joueurs**
+de dessiner ta tenue sans connaître tes objets.
+
+**La fiche d'objet.** Le nom, l'icône, les statistiques et le texte de l'infobulle ne sont jamais dans
+`SMSG_UPDATE_OBJECT`. Le client les demande avec `CMSG_ITEM_QUERY_SINGLE` et les garde dans
+`WDB/itemcache.wdb`. On répond en français grâce à `locales_item`.
+
+**La migration de la base.** La colonne `outfit_given` a été ajoutée après coup. Au démarrage, `characters.py`
+regarde les colonnes existantes (`PRAGMA table_info`) et ajoute celles qui manquent. Les personnages déjà
+créés reçoivent leur équipement à leur prochaine connexion.

@@ -15,6 +15,7 @@ from ..shared.database import Database
 from .characters import CharacterDB
 from .creatures import CreatureManager
 from .gamedata import GameData
+from .items import ItemManager
 from .session import WorldSession
 from .world import World
 
@@ -33,6 +34,7 @@ class WorldServer:
         self.realm_id = int(self.wcfg.get("realm_id", 4))
         self.gamedata = GameData(self.wcfg.get("dbc_path", "C:/Servers/Vanilla/dbc"))
         self.started = time.monotonic()
+        self.items = ItemManager(world_db, self.gamedata)
         self.world = World(self, float(self.wcfg.get("visibility_distance", 100)), CreatureManager(world_db))
 
     def uptime_ms(self) -> int:

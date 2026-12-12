@@ -28,9 +28,12 @@ from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
 from .player import Player, build_player_values
+from . import update_fields as F
+from .creatures import LOCALE_INDEX
+from .items import EQUIPMENT_END, INVTYPE_AMMO, item_guid
 from .update import (UPDATEFLAG_ALL, UPDATEFLAG_HAS_POSITION, UPDATEFLAG_LIVING, UPDATEFLAG_SELF,
-                     create_object_packet, pack_guid, values_update_packet)
-from .update_fields import TYPEID_PLAYER, UNIT_FIELD_BYTES_1
+                     create_block, pack_guid, update_packets, values_update_packet)
+from .update_fields import TYPEID_ITEM, TYPEID_PLAYER, UNIT_FIELD_BYTES_1
 
 log = logging.getLogger("world")
 
@@ -112,6 +115,7 @@ class WorldSession:
             Opcode.CMSG_MESSAGECHAT: lambda p: chat.handle_messagechat(self, p),
             Opcode.CMSG_STANDSTATECHANGE: self.handle_standstate,
             Opcode.CMSG_CREATURE_QUERY: self.handle_creature_query,
+            Opcode.CMSG_ITEM_QUERY_SINGLE: self.handle_item_query,
         }
         # Tous les MSG_MOVE_* envoyes par le client ont le meme contenu : on suit la position du joueur
         for op in Opcode:
@@ -239,6 +243,11 @@ class WorldSession:
     # ------------------------------------------------------------------ ecran des personnages
     async def handle_char_enum(self, p: PacketReader):
         chars = (await self.server.chars.list_for_account(self.account_id))[:MAX_CHARACTERS]
+        # Equipement visible de chaque personnage (emplacements 0 a 19)
+        gear: dict[int, dict[int, int]] = {}
+        for it in await self.server.chars.equipped_items([c["guid"] for c in chars]):
+            gear.setdefault(it["owner"], {})[it["slot"]] = it["entry"]
+        await self.server.items.load_templates(e for g in gear.values() for e in g.values())
         w = PacketWriter().uint8(len(chars))
         for c in chars:
             w.uint64(c["guid"])
@@ -253,8 +262,9 @@ class WorldSession:
             w.uint32(0)                             # flags (casque/cape caches, fantome...)
             w.uint8(1 if c["first_login"] else 0)   # premiere connexion -> cinematique
             w.uint32(0).uint32(0).uint32(0)         # familier : modele, niveau, famille
-            for _ in range(EQUIPMENT_SLOTS):        # equipement visible : rien pour l'instant
-                w.uint32(0).uint8(0)
+            for slot in range(EQUIPMENT_SLOTS):     # equipement visible : modele + type d'emplacement
+                display, inv_type = self.server.items.enum_display(gear.get(c["guid"], {}).get(slot, 0))
+                w.uint32(display).uint8(inv_type)
         await self.send(Opcode.SMSG_CHAR_ENUM, w.data())
         log.info("Liste des personnages envoyee a %s (%d)", self.account, len(chars))
 
@@ -290,6 +300,7 @@ class WorldSession:
             "x": start["position_x"], "y": start["position_y"], "z": start["position_z"],
             "orientation": start["orientation"],
         })
+        await self.give_outfit(guid, race, cls, gender)
         await self.server.update_realm_characters(self.account_id)
         await reply(CHAR_CREATE_SUCCESS)
         gd = self.server.gamedata
@@ -315,6 +326,8 @@ class WorldSession:
             await self.send(Opcode.SMSG_CHARACTER_LOGIN_FAILED, bytes([CHAR_LOGIN_NO_CHARACTER]))
             return
         gd = self.server.gamedata
+        if not c["outfit_given"]:                       # personnage cree avant l'equipement de depart
+            await self.give_outfit(guid, c["race"], c["class"], c["gender"])
         pl = Player(guid=guid, name=c["name"], race=c["race"], cls=c["class"], gender=c["gender"],
                     level=c["level"], map=c["map"], zone=c["zone"], x=c["x"], y=c["y"], z=c["z"],
                     o=c["orientation"], char=c)
@@ -354,10 +367,30 @@ class WorldSession:
         # 7. LE paquet : le joueur lui-meme, avec ses 1282 champs (seuls les non nuls sont envoyes)
         values = await build_player_values(pl, gd, wdb)
         pl.values = values
+        # Les objets : chacun est un objet du jeu ; le joueur ne garde que leurs guids et
+        # le modele des objets equipes (que verront les autres joueurs)
+        items = await self.server.chars.items(guid)
+        mgr = self.server.items
+        await mgr.load_templates(it["entry"] for it in items)
+        equipped_blocks, bag_blocks = [], []
+        now = self.server.uptime_ms()
+        for it in items:
+            if it["entry"] not in mgr.templates:
+                continue
+            ig = item_guid(it["guid"])
+            values.set_uint64(F.PLAYER_FIELD_INV_SLOT_HEAD + 2 * it["slot"], ig)
+            if it["slot"] < EQUIPMENT_END:
+                values.set_uint32(F.PLAYER_VISIBLE_ITEM_1_0 + F.VISIBLE_ITEM_STRIDE * it["slot"], it["entry"])
+            elif mgr.templates[it["entry"]]["InventoryType"] == INVTYPE_AMMO:
+                values.set_uint32(F.PLAYER_AMMO_ID, it["entry"])
+            block = create_block(ig, TYPEID_ITEM, UPDATEFLAG_ALL, (0, 0, 0, 0), now,
+                                 mgr.build_values(it["guid"], it["entry"], it["count"], guid))
+            (equipped_blocks if it["slot"] < EQUIPMENT_END else bag_blocks).append(block)
         flags = UPDATEFLAG_SELF | UPDATEFLAG_ALL | UPDATEFLAG_LIVING | UPDATEFLAG_HAS_POSITION
-        packet = create_object_packet(guid, TYPEID_PLAYER, flags, (pl.x, pl.y, pl.z, pl.o),
-                                      self.server.uptime_ms(), values)
-        await self.send(Opcode.SMSG_UPDATE_OBJECT, packet)
+        player_block = create_block(guid, TYPEID_PLAYER, flags, (pl.x, pl.y, pl.z, pl.o), now, values)
+        # Ordre de CMaNGOS : objets equipes, le joueur, puis le reste de l'inventaire
+        for packet in update_packets(equipped_blocks + [player_block] + bag_blocks):
+            await self.send(Opcode.SMSG_UPDATE_OBJECT, packet)
         await self.send(Opcode.SMSG_INIT_WORLD_STATES, PacketWriter().uint32(pl.map).uint32(pl.zone).uint16(0).data())
 
         # 8. Premiere connexion : la cinematique d'introduction de la race
@@ -418,6 +451,21 @@ class WorldSession:
         await self.server.world.send_to_viewers(self, Opcode.SMSG_UPDATE_OBJECT,
                                                 values_update_packet(pl.guid, pl.values, [UNIT_FIELD_BYTES_1]),
                                                 include_self=True)
+
+    async def give_outfit(self, guid: int, race: int, cls: int, gender: int):
+        """Equipement de depart : CharStartOutfit.dbc (+ playercreateinfo_item), equipe si possible,
+        sinon range dans le sac a dos."""
+        mgr = self.server.items
+        placed = mgr.place(await mgr.starting_items(race, cls, gender))
+        await self.server.chars.give_items(guid, placed)
+        log.info("Equipement de depart donne au personnage %d : %d objet(s)", guid, len(placed))
+
+    async def handle_item_query(self, p: PacketReader):
+        """Fiche d'un objet (nom, icone, statistiques...), gardee ensuite dans WDB/itemcache.wdb."""
+        entry = p.uint32()
+        await self.server.items.load_templates([entry])
+        await self.send(Opcode.SMSG_ITEM_QUERY_SINGLE_RESPONSE,
+                        self.server.items.query_response(entry, LOCALE_INDEX.get(self.locale)))
 
     async def handle_creature_query(self, p: PacketReader):
         """Le client demande le nom, le titre et le type d'une creature (il les garde ensuite dans son
