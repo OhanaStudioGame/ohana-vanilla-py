@@ -21,7 +21,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 9 | Gérer l'inventaire : équiper, déplacer, empiler, séparer, détruire | ✅ |
 | 10 | Combat au corps à corps : attaque automatique, poursuite, mort, expérience, niveaux | ✅ |
 | 11 | Butin : argent et objets tirés dans les tables de CMaNGOS | ✅ |
-| 12 | Monstres agressifs, sacs, sorts, quêtes… | à venir |
+| 12 | Monstres agressifs : factions hostiles et rayon d'aggro | ✅ |
+| 13 | Quêtes, sacs, sorts… | à venir |
 
 ## Installation
 
@@ -395,7 +396,7 @@ on remplit la vie, et les compétences d'armes montent à niveau × 5.
 **Mort et réapparition** : le corps reste jusqu'à la fin du délai `spawntimesecsmin` de la table `creature`, puis
 une créature neuve est recréée à sa place.
 
-**Simplifications** : pas d'esquive, de parade ni d'armure ; les monstres n'attaquent pas d'eux-mêmes ; à la mort on ressuscite sur place avec la moitié de sa vie (pas de fantôme ni de cimetière).
+**Simplifications** : pas d'esquive, de parade ni d'armure ; à la mort on ressuscite sur place avec la moitié de sa vie (pas de fantôme ni de cimetière).
 
 ## Notes de cours : le butin
 
@@ -424,3 +425,23 @@ rangé dans le sac (avec empilement) et le message « Vous recevez le butin » ;
 
 **Simplifications** : pas d'objets de quête ni de conditions, pas de partage en groupe, et un corps vidé reste
 jusqu'à la réapparition.
+
+## Notes de cours : les monstres agressifs
+
+**Qui est hostile à qui ?** Chaque unité a un *modèle de faction* (`UNIT_FIELD_FACTIONTEMPLATE`) : celui de sa race
+pour un joueur (`ChrRaces.dbc`), la colonne `Faction` de `creature_template` pour un PNJ. Dans `FactionTemplate.dbc`,
+chaque modèle a un groupe (joueurs, Alliance, Horde, monstres), des groupes amis, des **groupes ennemis**, et des
+listes de factions explicitement ennemies ou amies. A est hostile à B si B est dans ses factions ennemies, sinon si
+le groupe de B est dans ses groupes ennemis (`FactionTemplateEntry::IsHostileTo`).
+C'est ce qui fait que le Kobold vermine (faction 25) est jaune et passif, que le Kobold manœuvre (26) est rouge et
+attaque, et qu'un orc qui s'approche des gardes de Comté-du-Nord se fait attaquer.
+
+**Le rayon d'aggro** (`Unit::GetAttackDistance`) : la portée de détection du monstre (colonne `Detection`), moins 1 m
+par niveau d'avance du joueur, plus 1 m par niveau de retard (25 niveaux au plus), jamais moins de 5 m ni plus de 45 m.
+Deux fois par seconde, le serveur regarde les créatures visibles de chaque joueur.
+
+**Ceux qui n'attaquent jamais d'eux-mêmes** : les civils (`Civilian`), le drapeau `CREATURE_EXTRA_FLAG_NO_AGGRO_ON_SIGHT`
+de `ExtraFlags`, et les créatures marquées non attaquables ou immunisées contre les joueurs (`UnitFlags`).
+
+**Simplification** : pas de ligne de vue (un monstre derrière un mur te voit quand même), et un monstre ne prévient
+pas ses voisins (pas d'appel à l'aide).

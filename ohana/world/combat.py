@@ -22,7 +22,7 @@ LES PAQUETS
 LA VIE N'EST QU'UN CHAMP : UNIT_FIELD_HEALTH. Le client dessine la barre de vie et, a 0, l'animation de mort.
 
 Simplifications (pour l'instant) : pas d'esquive/parade/blocage, pas d'armure, les monstres
-n'attaquent pas d'eux-memes, ils courent en ligne droite (pas de carte du terrain),
+courent en ligne droite (pas de carte du terrain),
 et a la mort on ressuscite sur place au lieu de courir en fantome jusqu'a son corps.
 """
 from __future__ import annotations
@@ -59,6 +59,10 @@ HITINFO_NORMALSWING2, HITINFO_MISS, HITINFO_CRITICALHIT = 0x02, 0x10, 0x80
 VICTIMSTATE_UNAFFECTED, VICTIMSTATE_NORMAL, VICTIMSTATE_EVADES = 0, 1, 6
 CREATURE_TYPE_CRITTER = 8
 MISS_CHANCE, CRIT_CHANCE = 0.05, 0.05
+AGGRO_CHECK_INTERVAL = 0.5         # on cherche les monstres agressifs autour de chaque joueur 2 fois par seconde
+MAX_CREATURE_ATTACK_RADIUS = 45.0
+NO_AGGRO_UNIT_FLAGS = 0x00000002 | 0x00000100 | 0x02000000    # SPAWNING, IMMUNE_TO_PLAYER, UNINTERACTIBLE
+CREATURE_EXTRA_FLAG_NO_AGGRO_ON_SIGHT = 0x02
 
 _spline_id = 0
 
@@ -299,11 +303,48 @@ class CombatManager:
         elif now > s.combat_until and s.player.values.get(F.UNIT_FIELD_FLAGS) & F.UNIT_FLAG_IN_COMBAT:
             await self.set_unit_flag(s.player.values, F.UNIT_FLAG_IN_COMBAT, False)
             await self.update_player(s, [F.UNIT_FIELD_FLAGS], [F.UNIT_FIELD_FLAGS])
+        # Monstres agressifs a proximite
+        if not s.dead and now >= s.aggro_at:
+            s.aggro_at = now + AGGRO_CHECK_INTERVAL
+            await self.check_aggro(s)
         # Regeneration toutes les 2 secondes
         if now >= s.regen_at:
             s.regen_at = now + REGEN_INTERVAL
             if not s.dead:
                 await self.regenerate(s, now <= s.combat_until)
+
+    def aggro_radius(self, c: "Creature", t: dict, player_level: int) -> float:
+        """Unit::GetAttackDistance : portee de detection (~20 m) moins 1 m par niveau d'avance du joueur,
+        plus 1 m par niveau de retard (25 au plus), jamais moins de 5 m."""
+        detection = t.get("Detection") or 20
+        diff = max(-25, player_level - c.values.get(F.UNIT_FIELD_LEVEL))
+        return min(MAX_CREATURE_ATTACK_RADIUS, max(5.0, detection - diff))
+
+    def can_aggro(self, c: "Creature", t: dict, s: "WorldSession") -> bool:
+        if c.dead or c.evading or c.target or c.values is None:
+            return False
+        if t.get("Civilian") or (t["ExtraFlags"] or 0) & CREATURE_EXTRA_FLAG_NO_AGGRO_ON_SIGHT:
+            return False
+        if c.values.get(F.UNIT_FIELD_FLAGS) & NO_AGGRO_UNIT_FLAGS:
+            return False
+        return self.server.gamedata.is_hostile(c.values.get(F.UNIT_FIELD_FACTIONTEMPLATE),
+                                               s.player.values.get(F.UNIT_FIELD_FACTIONTEMPLATE))
+
+    async def check_aggro(self, s: "WorldSession"):
+        """Un monstre HOSTILE (FactionTemplate.dbc) attaque le joueur qui entre dans son rayon d'aggro."""
+        pl = s.player
+        for guid in list(s.visible_creatures):
+            c = self.creatures.by_guid.get(guid)
+            if c is None or c.values is None:
+                continue
+            dist = distance(c.x, c.y, c.z, pl.x, pl.y, pl.z)
+            if dist > MAX_CREATURE_ATTACK_RADIUS or abs(c.z - pl.z) > 10:
+                continue
+            t = self.creatures.templates.get(c.entry)
+            if t and self.can_aggro(c, t, s) and dist <= self.aggro_radius(c, t, pl.level):
+                log.info("%s attaque %s (a %.1f m)", self.creature_name(c, s), pl.name, dist)
+                await self.aggro(c, s)
+                await self.enter_combat(s)
 
     async def regenerate(self, s: "WorldSession", in_combat: bool):
         v, fields, public = s.player.values, [], []

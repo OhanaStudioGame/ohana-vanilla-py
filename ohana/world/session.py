@@ -111,6 +111,7 @@ class WorldSession:
         self.notinrange = False
         self.combat_until = 0.0
         self.regen_at = 0.0
+        self.aggro_at = 0.0
         self.dead = False
         self.looting = 0                            # guid du corps dont la fenetre de butin est ouverte
         self.vendor = None                          # (guid du PNJ, articles de la boutique ouverte)

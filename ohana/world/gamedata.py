@@ -25,6 +25,8 @@ class GameData:
         self.skill_lines = DBCFile(p / "SkillLine.dbc")
         self.skill_tiers = DBCFile(p / "SkillTiers.dbc")
         self.skill_race_class = list(DBCFile(p / "SkillRaceClassInfo.dbc"))
+        # Factions (etape 12) : qui est hostile a qui
+        self.faction_templates = DBCFile(p / "FactionTemplate.dbc")
         log.info("DBC charges depuis %s (%d races, %d classes, %d modeles, %d sorts)", p, self.races.count,
                  self.classes.count, self.display_info.count, self.spells.count)
 
@@ -47,6 +49,19 @@ class GameData:
 
     def class_name(self, cls: int) -> str:
         return self.classes.string(cls, 7) or self.classes.string(cls, 5)
+
+    # FactionTemplate.dbc : 1 faction, 3 groupe, 4 groupes amis, 5 groupes ennemis, 6-9 factions ennemies,
+    # 10-13 factions amies (comme FactionTemplateEntry::IsHostileTo de CMaNGOS)
+    def is_hostile(self, template_a: int, template_b: int) -> bool:
+        a, b = self.faction_templates.get(template_a), self.faction_templates.get(template_b)
+        if a is None or b is None:
+            return False
+        if b[1]:
+            if b[1] in a[6:10]:
+                return True
+            if b[1] in a[10:14]:
+                return False
+        return bool(a[5] & b[3])
 
     def display_scale(self, display_id: int) -> float:
         """Taille du modele = echelle de CreatureDisplayInfo x echelle de CreatureModelData."""
