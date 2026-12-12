@@ -24,6 +24,9 @@ ITEM_FIELD_FLAGS = OBJECT_END + 0x0F
 ITEM_FIELD_DURABILITY = OBJECT_END + 0x28
 ITEM_FIELD_MAXDURABILITY = OBJECT_END + 0x29
 ITEM_END = OBJECT_END + 0x2A
+CONTAINER_FIELD_NUM_SLOTS = ITEM_END + 0x00   # nombre de cases du sac
+CONTAINER_FIELD_SLOT_1 = ITEM_END + 0x02      # 36 cases x 2 champs : guid de l'objet range dans la case
+CONTAINER_END = ITEM_END + 0x4A
 
 # --- Unit
 UNIT_FIELD_TARGET = OBJECT_END + 0x0A        # 2 champs : guid de la cible (affichee aux autres)
@@ -79,11 +82,13 @@ PLAYER_END = UNIT_END + 0x446
 
 # Types d'objets
 TYPEID_ITEM = 1
+TYPEID_CONTAINER = 2                          # un sac : un objet qui contient d'autres objets
 TYPEID_UNIT = 3
 TYPEID_PLAYER = 4
 HIGHGUID_ITEM = 0x4000            # guid d'un objet = 4000 << 48 | numero
 HIGHGUID_UNIT = 0xF130            # guid d'une creature = F130 << 48 | entree << 24 | numero d'apparition
 TYPEMASK_OBJECT, TYPEMASK_ITEM, TYPEMASK_UNIT, TYPEMASK_PLAYER = 0x01, 0x02, 0x08, 0x10
+TYPEMASK_CONTAINER = 0x04
 
 # Drapeaux
 UNIT_FLAG_PLAYER_CONTROLLED = 0x08

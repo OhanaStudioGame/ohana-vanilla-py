@@ -23,7 +23,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 11 | Butin : argent et objets tirés dans les tables de CMaNGOS | ✅ |
 | 12 | Monstres agressifs : factions hostiles et rayon d'aggro | ✅ |
 | 13 | Quêtes : « ! » et « ? », accepter, tuer, ramasser, rendre, chaînes de quêtes | ✅ |
-| 14 | Sacs, sorts, maîtres de classe, monture… | à venir |
+| 14 | Sacs : 4 emplacements, ranger, déplacer, sacs spéciaux (carquois…) | ✅ |
+| 15 | Sorts, maîtres de classe, monture… | à venir |
 
 ## Installation
 
@@ -493,3 +494,28 @@ Après une récompense, si le même PNJ donne la suite de la chaîne (`NextQuest
 **Simplifications** : pas de quêtes données par des objets ou des panneaux (« Avis de recherche »), pas
 d'exploration de zones, pas de réputation, pas de quêtes à durée limitée, pas de partage en groupe, pas de sorts
 en récompense.
+
+## Notes de cours : les sacs
+
+**Un sac est un objet qui contient des objets.** Il est créé avec le type `TYPEID_CONTAINER` (2) au lieu de
+`TYPEID_ITEM`, et il a des champs en plus : `CONTAINER_FIELD_NUM_SLOTS` (son nombre de cases, la colonne
+`ContainerSlots`) et 36 × 2 champs `CONTAINER_FIELD_SLOT_*` (le guid de l'objet rangé dans chaque case).
+C'est vrai même quand le sac est rangé dans le sac à dos.
+
+**Qui contient qui.** Un objet sur le joueur est référencé par `PLAYER_FIELD_INV_SLOT_*` ; un objet dans un sac,
+par le champ `CONTAINER_FIELD_SLOT_*` **du sac**. Et chaque objet sait où il est : `ITEM_FIELD_CONTAINED` vaut le
+guid du joueur ou celui du sac. Déplacer un objet entre deux sacs, c'est donc mettre à jour trois objets :
+l'ancien contenant, le nouveau, et l'objet lui-même (`Inventory.link`).
+
+**Une position, un seul nombre.** Le client parle en (sac, case) : sac 255 = le joueur, 19 à 22 = les sacs
+équipés. Le serveur en fait un seul entier, qui est aussi la colonne `slot` de la base : 0-38 sur le joueur,
+et `emplacement du sac × 100 + case` dans un sac (2003 = 4e case du sac en 20). La contrainte `UNIQUE (owner, slot)`
+reste valable.
+
+**Les règles** (comme CMaNGOS) : un sac ne va que dans les emplacements 19-22 ; on ne déplace ni ne détruit un sac
+qui contient quelque chose (« Vous ne pouvez faire cela qu'avec des sacs vides ») ; un sac vide peut être rangé
+dans un autre sac, mais pas dans lui-même ; un sac spécial n'accepte que sa famille d'objets (`ItemCanGoIntoBag` :
+carquois → flèches, giberne → balles, sac d'âmes → fragments d'âme, sac d'herbes, d'enchanteur, d'ingénieur).
+
+**Ranger automatiquement** (butin, achats, récompenses de quête) remplit d'abord les piles existantes, puis le
+sac à dos, puis les sacs dans l'ordre, en sautant les sacs spéciaux qui ne conviennent pas.

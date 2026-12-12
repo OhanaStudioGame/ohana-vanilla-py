@@ -26,7 +26,6 @@ from typing import TYPE_CHECKING
 from ..shared.bytebuf import PacketReader, PacketWriter
 from . import chat
 from .creatures import LOCALE_INDEX
-from .items import BACKPACK_START
 from .opcodes import Opcode
 
 if TYPE_CHECKING:
@@ -284,7 +283,7 @@ async def handle_sell_item(s: "WorldSession", p: PacketReader):
     if visible_creature(s, vendor_guid) is None:
         return await fail(SELL_ERR_CANT_FIND_ITEM)
     it = s.inventory.by_guid(item_g)
-    if it is None or it.slot < BACKPACK_START:                     # seulement ce qui est dans le sac
+    if it is None or not s.inventory.is_storage(it.slot):          # seulement ce qui est dans les sacs
         return await fail(SELL_ERR_CANT_FIND_ITEM)
     t = s.server.items.templates[it.entry]
     if not t["SellPrice"]:

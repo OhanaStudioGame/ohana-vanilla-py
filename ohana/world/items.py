@@ -28,6 +28,20 @@ log = logging.getLogger("world")
 
 BACKPACK_START, BACKPACK_END = 23, 39
 EQUIPMENT_END = 19
+BAG_SLOT_START, BAG_SLOT_END = 19, 23          # les 4 emplacements de sacs
+INVENTORY_SLOT_BAG_0 = 255                     # « le sac » du joueur lui-meme (equipement + sac a dos)
+INVTYPE_BAG = 18
+
+
+# Une POSITION dit ou est un objet, avec un seul entier (c'est aussi la colonne `slot` de la base) :
+#   0-38      directement sur le joueur (equipement, sacs equipes, sac a dos)
+#   1900-2235 dans un sac : emplacement du sac x 100 + case (ex. 2003 = 4e case du sac en 20)
+def position(bag: int, slot: int) -> int:
+    return slot if bag == INVENTORY_SLOT_BAG_0 else bag * 100 + slot
+
+
+def bag_and_slot(pos: int) -> tuple[int, int]:
+    return (INVENTORY_SLOT_BAG_0, pos) if pos < 100 else (pos // 100, pos % 100)
 
 # InventoryType (item_template) -> emplacements d'equipement possibles, dans l'ordre de preference
 SLOTS_BY_INVENTORY_TYPE = {
@@ -116,9 +130,12 @@ class ItemManager:
     # ------------------------------------------------------------------ champs de mise a jour
     def build_values(self, low: int, entry: int, count: int, owner_guid: int) -> UpdateValues:
         t = self.templates[entry]
-        v = UpdateValues(F.ITEM_END)
+        bag = t["InventoryType"] == INVTYPE_BAG
+        v = UpdateValues(F.CONTAINER_END if bag else F.ITEM_END)
         v.set_uint64(F.OBJECT_FIELD_GUID, item_guid(low))
-        v.set_uint32(F.OBJECT_FIELD_TYPE, F.TYPEMASK_OBJECT | F.TYPEMASK_ITEM)
+        v.set_uint32(F.OBJECT_FIELD_TYPE, F.TYPEMASK_OBJECT | F.TYPEMASK_ITEM | (F.TYPEMASK_CONTAINER if bag else 0))
+        if bag:
+            v.set_uint32(F.CONTAINER_FIELD_NUM_SLOTS, t["ContainerSlots"])
         v.set_uint32(F.OBJECT_FIELD_ENTRY, entry)
         v.set_float(F.OBJECT_FIELD_SCALE_X, 1.0)
         v.set_uint64(F.ITEM_FIELD_OWNER, owner_guid)
@@ -134,6 +151,10 @@ class ItemManager:
         v.set_uint32(F.ITEM_FIELD_DURABILITY, t["MaxDurability"])
         v.set_uint32(F.ITEM_FIELD_MAXDURABILITY, t["MaxDurability"])
         return v
+
+    def type_id(self, entry: int) -> int:
+        """TYPEID_CONTAINER pour un sac (meme range dans le sac a dos), sinon TYPEID_ITEM."""
+        return F.TYPEID_CONTAINER if self.templates[entry]["InventoryType"] == INVTYPE_BAG else F.TYPEID_ITEM
 
     def enum_display(self, entry: int) -> tuple[int, int]:
         """(modele, type d'emplacement) pour l'ecran de selection des personnages."""

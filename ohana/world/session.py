@@ -31,10 +31,10 @@ from .player import Player, build_player_values
 from . import update_fields as F
 from .creatures import LOCALE_INDEX
 from .inventory import Inventory, InvItem
-from .items import EQUIPMENT_END, INVTYPE_AMMO, item_guid
+from .items import EQUIPMENT_END, INVTYPE_AMMO
 from .update import (UPDATEFLAG_ALL, UPDATEFLAG_HAS_POSITION, UPDATEFLAG_LIVING, UPDATEFLAG_SELF,
                      create_block, pack_guid, update_packets, values_update_packet)
-from .update_fields import TYPEID_ITEM, TYPEID_PLAYER, UNIT_FIELD_BYTES_1
+from .update_fields import TYPEID_PLAYER, UNIT_FIELD_BYTES_1
 
 log = logging.getLogger("world")
 
@@ -418,29 +418,40 @@ class WorldSession:
         items = await self.server.chars.items(guid)
         mgr = self.server.items
         await mgr.load_templates(it["entry"] for it in items)
-        equipped_blocks, bag_blocks = [], []
+        equipped_blocks, other_blocks = [], []
         now = self.server.uptime_ms()
         self.inventory.items.clear()
         for it in items:
             if it["entry"] not in mgr.templates:
                 continue
-            ig = item_guid(it["guid"])
-            values.set_uint64(F.PLAYER_FIELD_INV_SLOT_HEAD + 2 * it["slot"], ig)
-            if it["slot"] < EQUIPMENT_END:
-                values.set_uint32(F.PLAYER_VISIBLE_ITEM_1_0 + F.VISIBLE_ITEM_STRIDE * it["slot"], it["entry"])
-            elif mgr.templates[it["entry"]]["InventoryType"] == INVTYPE_AMMO:
-                values.set_uint32(F.PLAYER_AMMO_ID, it["entry"])
-            inv_item = InvItem(it["guid"], it["slot"], it["entry"], it["count"],
-                               mgr.build_values(it["guid"], it["entry"], it["count"], guid))
-            self.inventory.items[it["slot"]] = inv_item
-            block = create_block(ig, TYPEID_ITEM, UPDATEFLAG_ALL, (0, 0, 0, 0), now, inv_item.values)
-            (equipped_blocks if it["slot"] < EQUIPMENT_END else bag_blocks).append(block)
+            self.inventory.items[it["slot"]] = InvItem(it["guid"], it["slot"], it["entry"], it["count"],
+                                                       mgr.build_values(it["guid"], it["entry"], it["count"], guid))
+        # Un objet dans un sac qui n'existe plus (ou trop petit) revient dans une case libre
+        for pos, inv_item in sorted(self.inventory.items.items()):
+            if pos >= 100 and not self.inventory.is_storage(pos):
+                free = [p for p in self.inventory.free_slots(inv_item.entry) if p < 100]
+                if free:
+                    del self.inventory.items[pos]
+                    inv_item.slot = free[0]
+                    self.inventory.items[free[0]] = inv_item
+                    await self.server.chars.move_items([(inv_item.low, free[0])])
+        links = {}
+        for pos, inv_item in sorted(self.inventory.items.items()):
+            if pos >= 100 and not self.inventory.is_storage(pos):
+                continue
+            self.inventory.link(pos, inv_item, links)        # case du joueur ou du sac + ITEM_FIELD_CONTAINED
+            if pos >= EQUIPMENT_END and mgr.templates[inv_item.entry]["InventoryType"] == INVTYPE_AMMO:
+                values.set_uint32(F.PLAYER_AMMO_ID, inv_item.entry)
+        for pos, inv_item in sorted(self.inventory.items.items()):
+            block = create_block(inv_item.guid, mgr.type_id(inv_item.entry), UPDATEFLAG_ALL, (0, 0, 0, 0), now,
+                                 inv_item.values)
+            (equipped_blocks if pos < EQUIPMENT_END else other_blocks).append(block)
         # Le journal de quetes : lui aussi dans les champs du joueur
         await self.quests.load(values)
         flags = UPDATEFLAG_SELF | UPDATEFLAG_ALL | UPDATEFLAG_LIVING | UPDATEFLAG_HAS_POSITION
         player_block = create_block(guid, TYPEID_PLAYER, flags, (pl.x, pl.y, pl.z, pl.o), now, values)
-        # Ordre de CMaNGOS : objets equipes, le joueur, puis le reste de l'inventaire
-        for packet in update_packets(equipped_blocks + [player_block] + bag_blocks):
+        # Ordre de CMaNGOS : objets equipes, le joueur, puis le reste (les sacs avant leur contenu)
+        for packet in update_packets(equipped_blocks + [player_block] + other_blocks):
             await self.send(Opcode.SMSG_UPDATE_OBJECT, packet)
         await self.send(Opcode.SMSG_INIT_WORLD_STATES, PacketWriter().uint32(pl.map).uint32(pl.zone).uint16(0).data())
         # Ce que le personnage a le droit d'equiper (sinon tout est rouge chez les marchands)

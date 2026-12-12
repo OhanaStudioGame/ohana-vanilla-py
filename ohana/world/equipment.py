@@ -14,7 +14,8 @@ PLAYER_FIELD_INV_SLOT_*, la tenue visible PLAYER_VISIBLE_ITEM_*). S'il refuse, i
 SMSG_INVENTORY_CHANGE_FAILURE avec un code d'erreur : le client affiche le message en rouge
 (« Vous ne pouvez pas utiliser cet objet », « Niveau 10 requis »...) et remet l'objet a sa place.
 
-Pas encore gere : les sacs (emplacements 19-22 et leur contenu), les munitions, la banque.
+Les sacs (etape 14) : un sac equipe en 19-22 ajoute des cases ; position = emplacement du sac x 100 + case.
+Pas encore gere : les munitions, la banque.
 """
 from __future__ import annotations
 
@@ -25,10 +26,10 @@ from typing import TYPE_CHECKING
 from ..shared.bytebuf import PacketReader
 from . import update_fields as F
 from .inventory import InvItem
-from .items import (BACKPACK_END, BACKPACK_START, EQUIPMENT_END, ITEM_FLAG_BOUND, SLOTS_BY_INVENTORY_TYPE)
+from .items import (BACKPACK_END, BACKPACK_START, BAG_SLOT_END, BAG_SLOT_START, EQUIPMENT_END, INVTYPE_BAG,
+                    ITEM_FLAG_BOUND, SLOTS_BY_INVENTORY_TYPE, position)
 from .opcodes import Opcode
-from .update import UPDATEFLAG_ALL, create_block, update_packets, values_update_packet
-from .update_fields import TYPEID_ITEM
+from .update import values_update_packet
 
 if TYPE_CHECKING:
     from .session import WorldSession
@@ -59,6 +60,10 @@ EQUIP_ERR_ITEM_NOT_FOUND = 23
 EQUIP_ERR_TRIED_TO_SPLIT_MORE_THAN_COUNT = 26
 EQUIP_ERR_COULDNT_SPLIT_ITEMS = 27
 EQUIP_ERR_INVENTORY_FULL = 50
+EQUIP_ERR_BAG_FULL = 4
+EQUIP_ERR_NONEMPTY_BAG_OVER_OTHER_BAG = 5      # « Impossible de mettre un sac non vide dans un sac »
+EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG = 15         # mauvais type de sac (carquois, sac d'ames...)
+EQUIP_ERR_CAN_ONLY_DO_WITH_EMPTY_BAGS = 31     # « Vous ne pouvez faire cela qu'avec des sacs vides »
 
 
 async def send_error(s: "WorldSession", code: int, it: InvItem | None = None, it2: InvItem | None = None,
@@ -74,8 +79,9 @@ def template(s: "WorldSession", it: InvItem) -> dict:
     return s.server.items.templates[it.entry]
 
 
-def valid_slot(slot: int) -> bool:
-    return 0 <= slot < EQUIPMENT_END or BACKPACK_START <= slot < BACKPACK_END
+def valid_pos(s: "WorldSession", pos: int) -> bool:
+    """Equipement, emplacements de sacs, sac a dos, ou une case d'un sac equipe."""
+    return 0 <= pos < BAG_SLOT_END or s.inventory.is_storage(pos)
 
 
 def skill_value(s: "WorldSession", skill_id: int) -> int:
@@ -117,37 +123,25 @@ def check_equip(s: "WorldSession", t: dict, slot: int) -> int:
 # ---------------------------------------------------------------------- appliquer des deplacements
 async def apply_moves(s: "WorldSession", moves: list[tuple[InvItem, int]]):
     """Deplace des objets (echanges compris), enregistre, et previent le client et ceux qui nous voient."""
-    inv, pl = s.inventory, s.player
-    changed = set()
-    for it, new_slot in moves:
+    inv = s.inventory
+    changes = {}
+    old = {it.slot for it, _ in moves}
+    for it, _new in moves:
         if inv.items.get(it.slot) is it:
             del inv.items[it.slot]
-        changed |= {it.slot, new_slot}
-    for it, new_slot in moves:
-        it.slot = new_slot
-        inv.items[new_slot] = it
-    await s.server.chars.move_items([(it.low, new_slot) for it, new_slot in moves])
-
-    fields, visible = [], []
-    for slot in sorted(changed):
-        it = inv.items.get(slot)
-        base = F.PLAYER_FIELD_INV_SLOT_HEAD + 2 * slot
-        pl.values.set_uint64(base, it.guid if it else 0)
-        fields += [base, base + 1]
-        if slot < EQUIPMENT_END:
-            field = F.PLAYER_VISIBLE_ITEM_1_0 + F.VISIBLE_ITEM_STRIDE * slot
-            pl.values.set_uint32(field, it.entry if it else 0)
-            fields.append(field)
-            visible.append(field)
-            if it and template(s, it)["bonding"] == BIND_WHEN_EQUIPPED \
-                    and not it.values.get(F.ITEM_FIELD_FLAGS) & ITEM_FLAG_BOUND:
-                # « Lie quand equipe » : desormais lie au personnage
-                it.values.set_uint32(F.ITEM_FIELD_FLAGS, it.values.get(F.ITEM_FIELD_FLAGS) | ITEM_FLAG_BOUND)
-                await s.send(Opcode.SMSG_UPDATE_OBJECT, values_update_packet(it.guid, it.values, [F.ITEM_FIELD_FLAGS]))
-    await s.send(Opcode.SMSG_UPDATE_OBJECT, values_update_packet(pl.guid, pl.values, fields))
-    if visible:       # les autres joueurs voient notre nouvelle tenue
-        await s.server.world.send_to_viewers(s, Opcode.SMSG_UPDATE_OBJECT,
-                                             values_update_packet(pl.guid, pl.values, visible))
+    for it, new_pos in moves:
+        it.slot = new_pos
+        inv.items[new_pos] = it
+    await s.server.chars.move_items([(it.low, new_pos) for it, new_pos in moves])
+    for pos in sorted(old | {p for _, p in moves}):          # chaque case touchee : son nouveau contenu
+        inv.link(pos, inv.items.get(pos), changes)
+    for it, new_pos in moves:
+        if new_pos < EQUIPMENT_END and template(s, it)["bonding"] == BIND_WHEN_EQUIPPED \
+                and not it.values.get(F.ITEM_FIELD_FLAGS) & ITEM_FLAG_BOUND:
+            # « Lie quand equipe » : desormais lie au personnage
+            it.values.set_uint32(F.ITEM_FIELD_FLAGS, it.values.get(F.ITEM_FIELD_FLAGS) | ITEM_FLAG_BOUND)
+            changes.setdefault(it.guid, (it.values, []))[1].append(F.ITEM_FIELD_FLAGS)
+    await inv.send_changes(changes)
 
 
 async def set_count(s: "WorldSession", it: InvItem, count: int):
@@ -155,6 +149,25 @@ async def set_count(s: "WorldSession", it: InvItem, count: int):
     it.values.set_uint32(F.ITEM_FIELD_STACK_COUNT, count)
     await s.server.chars.set_item_count(it.low, count)
     await s.send(Opcode.SMSG_UPDATE_OBJECT, values_update_packet(it.guid, it.values, [F.ITEM_FIELD_STACK_COUNT]))
+
+
+def check_place(s: "WorldSession", it: InvItem, dst: int, src: int) -> int:
+    """0 si `it` (venant de `src`) peut aller en `dst`, sinon le code d'erreur."""
+    inv, t = s.inventory, template(s, it)
+    is_bag = t["InventoryType"] == INVTYPE_BAG
+    if dst < EQUIPMENT_END or BAG_SLOT_START <= dst < BAG_SLOT_END:
+        err = check_equip(s, t, dst)                      # un sac ne va que dans 19-22, une epee en main...
+        if err:
+            return err
+    if dst >= 100:                                        # dans un sac
+        bag_slot = dst // 100
+        if is_bag and BAG_SLOT_START <= src < BAG_SLOT_END and (src == bag_slot or inv.bag_contents(src)):
+            return EQUIP_ERR_NONEMPTY_BAG_OVER_OTHER_BAG      # un sac dans lui-meme, ou un sac plein
+        if not inv.fits_bag(it.entry, bag_slot):
+            return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG
+    if BAG_SLOT_START <= src < BAG_SLOT_END and is_bag and dst != src and inv.bag_contents(src):
+        return EQUIP_ERR_CAN_ONLY_DO_WITH_EMPTY_BAGS      # on ne deplace pas un sac plein
+    return 0
 
 
 # ---------------------------------------------------------------------- deplacer / echanger
@@ -167,14 +180,14 @@ async def move(s: "WorldSession", src: int, dst: int):
     if src == dst:
         return
     other = inv.items.get(dst)
-    if not valid_slot(src) or not valid_slot(dst):     # sacs (19-22) : pas encore
+    if not valid_pos(s, src) or not valid_pos(s, dst):
         await send_error(s, EQUIP_ERR_ITEMS_CANT_BE_SWAPPED, it, other)
         return
     t = template(s, it)
 
-    # 1. Meme objet empilable dans le sac a dos : on complete la pile cible
+    # 1. Meme objet empilable dans les sacs : on complete la pile cible
     stack = max(1, t["stackable"])
-    if other and other.entry == it.entry and stack > 1 and src >= BACKPACK_START and dst >= BACKPACK_START \
+    if other and other.entry == it.entry and stack > 1 and inv.is_storage(src) and inv.is_storage(dst) \
             and other.count < stack:
         n = min(stack - other.count, it.count)
         await set_count(s, other, other.count + n)
@@ -185,17 +198,15 @@ async def move(s: "WorldSession", src: int, dst: int):
         log.info("%s empile %d x %d", s.player.name, n, it.entry)
         return
 
-    # 2. Les regles d'equipement, dans les deux sens de l'echange
-    if dst < EQUIPMENT_END:
-        err = check_equip(s, t, dst)
+    # 2. Les regles, dans les deux sens de l'echange
+    err = check_place(s, it, dst, src)
+    if err:
+        await send_error(s, err, it, other, t["RequiredLevel"])
+        return
+    if other:
+        err = check_place(s, other, src, dst)
         if err:
-            await send_error(s, err, it, other, t["RequiredLevel"])
-            return
-    if other and src < EQUIPMENT_END:
-        ot = template(s, other)
-        err = check_equip(s, ot, src)
-        if err:
-            await send_error(s, err, other, it, ot["RequiredLevel"])
+            await send_error(s, err, other, it, template(s, other)["RequiredLevel"])
             return
 
     moves = [(it, dst)] + ([(other, src)] if other else [])
@@ -208,20 +219,24 @@ async def move(s: "WorldSession", src: int, dst: int):
         return
     offhand = inv.items.get(SLOT_OFFHAND)
     if dst == SLOT_MAINHAND and t["InventoryType"] == INVTYPE_2HWEAPON and offhand and offhand is not it:
-        # Comme dans le vrai jeu : l'objet de la main gauche retourne dans le sac
-        free = [x for x in inv.free_slots()] + ([src] if src >= BACKPACK_START and not other else [])
+        # Comme dans le vrai jeu : l'objet de la main gauche retourne tout seul dans un sac
+        free = inv.free_slots(offhand.entry) + ([src] if inv.is_storage(src) and not other else [])
         if not free:
             await send_error(s, EQUIP_ERR_INVENTORY_FULL, it, offhand)
             return
-        moves.append((offhand, min(free)))
+        moves.append((offhand, free[0]))
 
     await apply_moves(s, moves)
     log.info("%s deplace %d : %d -> %d%s", s.player.name, it.entry, src, dst,
              " (echange avec %d)" % other.entry if other else "")
 
 
-def read_bag_slot(p: PacketReader) -> tuple[int, int]:
-    return p.uint8(), p.uint8()
+def read_pos(s: "WorldSession", p: PacketReader) -> int:
+    """(sac, case) -> position. Sac 255 = le joueur, 19-22 = un sac equipe."""
+    bag, slot = p.uint8(), p.uint8()
+    if bag != INVENTORY_SLOT_BAG_0 and not (BAG_SLOT_START <= bag < BAG_SLOT_END):
+        return -1
+    return position(bag, slot)
 
 
 async def handle_swap_inv_item(s: "WorldSession", p: PacketReader):
@@ -230,24 +245,23 @@ async def handle_swap_inv_item(s: "WorldSession", p: PacketReader):
 
 
 async def handle_swap_item(s: "WorldSession", p: PacketReader):
-    dst_bag, dst = read_bag_slot(p)
-    src_bag, src = read_bag_slot(p)
-    if dst_bag != INVENTORY_SLOT_BAG_0 or src_bag != INVENTORY_SLOT_BAG_0:
-        await send_error(s, EQUIP_ERR_ITEMS_CANT_BE_SWAPPED, s.inventory.items.get(src) if src_bag == 255 else None)
+    dst = read_pos(s, p)
+    src = read_pos(s, p)
+    if src < 0 or dst < 0:
+        await send_error(s, EQUIP_ERR_ITEMS_CANT_BE_SWAPPED)
         return
     await move(s, src, dst)
 
 
 async def handle_autoequip_item(s: "WorldSession", p: PacketReader):
-    """Clic droit sur un objet du sac : on choisit le bon emplacement."""
-    bag, src = read_bag_slot(p)
-    it = s.inventory.items.get(src) if bag == INVENTORY_SLOT_BAG_0 else None
+    """Clic droit sur un objet d'un sac : on choisit le bon emplacement."""
+    src = read_pos(s, p)
+    it = s.inventory.items.get(src)
     if it is None:
         await send_error(s, EQUIP_ERR_ITEM_NOT_FOUND)
         return
     t = template(s, it)
     options = SLOTS_BY_INVENTORY_TYPE.get(t["InventoryType"], [])
-    options = [o for o in options if o < EQUIPMENT_END]          # pas les sacs
     if not options:
         await send_error(s, EQUIP_ERR_ITEM_CANT_BE_EQUIPPED, it)
         return
@@ -266,33 +280,40 @@ async def handle_autoequip_item(s: "WorldSession", p: PacketReader):
 
 
 async def handle_autostore_bag_item(s: "WorldSession", p: PacketReader):
-    """Objet depose sur l'icone du sac a dos : premiere case libre."""
-    src_bag, src = read_bag_slot(p)
+    """Objet depose sur l'icone d'un sac : premiere case libre de ce sac."""
+    src = read_pos(s, p)
     dst_bag = p.uint8()
-    it = s.inventory.items.get(src) if src_bag == INVENTORY_SLOT_BAG_0 else None
-    if it is None or dst_bag != INVENTORY_SLOT_BAG_0:
+    inv = s.inventory
+    it = inv.items.get(src)
+    if it is None:
+        await send_error(s, EQUIP_ERR_ITEM_NOT_FOUND)
+        return
+    if dst_bag == INVENTORY_SLOT_BAG_0:
+        free = [x for x in range(BACKPACK_START, BACKPACK_END) if x not in inv.items]
+    elif inv.bag(dst_bag) and dst_bag != src:
+        free = [x for x in inv.free_slots(it.entry) if x // 100 == dst_bag]
+    else:
         await send_error(s, EQUIP_ERR_ITEMS_CANT_BE_SWAPPED, it)
         return
-    if src >= BACKPACK_START:
-        return                                         # deja dans le sac a dos
-    free = s.inventory.free_slots()
+    if (dst_bag == INVENTORY_SLOT_BAG_0 and BACKPACK_START <= src < BACKPACK_END) or src // 100 == dst_bag:
+        return                                         # deja dans ce sac
     if not free:
-        await send_error(s, EQUIP_ERR_INVENTORY_FULL, it)
+        await send_error(s, EQUIP_ERR_BAG_FULL if dst_bag != INVENTORY_SLOT_BAG_0 else EQUIP_ERR_INVENTORY_FULL, it)
         return
     await move(s, src, free[0])
 
 
 # ---------------------------------------------------------------------- separer une pile
 async def handle_split_item(s: "WorldSession", p: PacketReader):
-    src_bag, src = read_bag_slot(p)
-    dst_bag, dst = read_bag_slot(p)
+    src = read_pos(s, p)
+    dst = read_pos(s, p)
     count = p.uint8()
     inv, pl = s.inventory, s.player
-    it = inv.items.get(src) if src_bag == INVENTORY_SLOT_BAG_0 else None
+    it = inv.items.get(src)
     if it is None:
         await send_error(s, EQUIP_ERR_ITEM_NOT_FOUND)
         return
-    if dst_bag != INVENTORY_SLOT_BAG_0 or not BACKPACK_START <= dst < BACKPACK_END or src == dst:
+    if dst < 0 or not inv.is_storage(dst) or src == dst or (dst >= 100 and not inv.fits_bag(it.entry, dst // 100)):
         await send_error(s, EQUIP_ERR_COULDNT_SPLIT_ITEMS, it)
         return
     if count == 0 or count >= it.count:
@@ -313,28 +334,28 @@ async def handle_split_item(s: "WorldSession", p: PacketReader):
     low = await s.server.chars.insert_item(pl.guid, dst, it.entry, count)
     new = InvItem(low, dst, it.entry, count, mgr.build_values(low, it.entry, count, pl.guid))
     inv.items[dst] = new
-    for packet in update_packets([create_block(new.guid, TYPEID_ITEM, UPDATEFLAG_ALL, (0, 0, 0, 0),
-                                               s.server.uptime_ms(), new.values)]):
+    changes = {}
+    inv.link(dst, new, changes)
+    for packet in inv.create_packets([new]):
         await s.send(Opcode.SMSG_UPDATE_OBJECT, packet)
-    base = F.PLAYER_FIELD_INV_SLOT_HEAD + 2 * dst
-    pl.values.set_uint64(base, new.guid)
-    await s.send(Opcode.SMSG_UPDATE_OBJECT, values_update_packet(pl.guid, pl.values, [base, base + 1]))
+    changes.pop(new.guid, None)
+    await inv.send_changes(changes)
     log.info("%s separe %d x %d (case %d -> %d)", pl.name, count, it.entry, src, dst)
 
 
 # ---------------------------------------------------------------------- detruire
 async def handle_destroy_item(s: "WorldSession", p: PacketReader):
-    bag, slot = read_bag_slot(p)
+    pos = read_pos(s, p)
     count = p.uint8()
-    it = s.inventory.items.get(slot) if bag == INVENTORY_SLOT_BAG_0 else None
+    inv = s.inventory
+    it = inv.items.get(pos)
     if it is None:
         await send_error(s, EQUIP_ERR_ITEM_NOT_FOUND)
         return
-    entry, was_equipped = it.entry, slot < EQUIPMENT_END
-    await s.inventory.remove(it, count if 0 < count < it.count else None)
-    if was_equipped:
-        field = F.PLAYER_VISIBLE_ITEM_1_0 + F.VISIBLE_ITEM_STRIDE * slot
-        await s.server.world.send_to_viewers(s, Opcode.SMSG_UPDATE_OBJECT,
-                                             values_update_packet(s.player.guid, s.player.values, [field]))
+    if BAG_SLOT_START <= pos < BAG_SLOT_END and inv.bag_contents(pos):
+        await send_error(s, EQUIP_ERR_CAN_ONLY_DO_WITH_EMPTY_BAGS, it)
+        return
+    entry = it.entry
+    await inv.remove(it, count if 0 < count < it.count else None)
     log.info("%s detruit %s x %d", s.player.name, count or "tout", entry)
     await s.quests.on_items_changed()
