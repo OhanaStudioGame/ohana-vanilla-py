@@ -24,7 +24,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 12 | Monstres agressifs : factions hostiles et rayon d'aggro | ✅ |
 | 13 | Quêtes : « ! » et « ? », accepter, tuer, ramasser, rendre, chaînes de quêtes | ✅ |
 | 14 | Sacs : 4 emplacements, ranger, déplacer, sacs spéciaux (carquois…) | ✅ |
-| 15 | Sorts, maîtres de classe, monture… | à venir |
+| 15 | Sorts : incantation, coût, recharge, dégâts, soins, auras, points de combo | ✅ |
+| 16 | Maîtres de classe, monture, groupe… | à venir |
 
 ## Installation
 
@@ -112,6 +113,7 @@ ohana/
     combat.py          combat au corps à corps, poursuite, mort, expérience, niveaux
     loot.py            le butin : tirage, fenêtre de butin, ramassage
     quests.py          les quêtes : symboles, journal, objectifs, récompenses
+    casting.py         lancer des sorts : incantation, effets, auras, points de combo
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -326,8 +328,7 @@ il note où commence chaque ligne et la décode la première fois qu'on la deman
 **La barre d'action** est sauvegardée (table `action_buttons`) : `CMSG_SET_ACTION_BUTTON` envoie le numéro du bouton
 et `action | type << 24` (0 sort, 64 macro, 128 objet), ou 0 pour vider le bouton.
 
-**Lancer un sort** envoie `CMSG_CAST_SPELL`. Comme les sorts ne sont pas encore programmés, le serveur répond
-`SMSG_CAST_RESULT` « échec : pas encore prêt », sinon le client attendrait une réponse.
+**Lancer un sort** envoie `CMSG_CAST_SPELL` : voir l'étape 15.
 
 ## Notes de cours : gérer l'inventaire
 
@@ -519,3 +520,43 @@ carquois → flèches, giberne → balles, sac d'âmes → fragments d'âme, sac
 
 **Ranger automatiquement** (butin, achats, récompenses de quête) remplit d'abord les piles existantes, puis le
 sac à dos, puis les sacs dans l'ordre, en sautant les sacs spéciaux qui ne conviennent pas.
+
+## Notes de cours : les sorts
+
+**Tout est dans `Spell.dbc`.** Un sort, c'est une ligne de 173 colonnes : son école (feu, givre…), son coût et
+son type de puissance (mana, rage, énergie), son temps d'incantation (`SpellCastTimes.dbc`), sa portée
+(`SpellRange.dbc`), sa durée (`SpellDuration.dbc`), sa recharge, et surtout **3 effets**. Chaque effet a un
+numéro (2 = dégâts, 10 = soins, 6 = aura…), une cible (1 = soi, 6 = un ennemi, 21 = un allié) et une valeur :
+`points de base + 1d(dés)`. Boule de feu rang 1 : 13 + 1d9, soit 14 à 22 dégâts, et un 2e effet « aura de dégâts
+périodiques » de 1 toutes les 2 secondes.
+
+**Le parcours d'un sort :**
+
+| Étape | Paquets |
+|---|---|
+| le joueur lance | `CMSG_CAST_SPELL` : numéro du sort + cibles (un masque, puis le guid compressé) |
+| refus | `SMSG_CAST_RESULT` + une raison : le client affiche « Pas assez de mana », « Hors de portée »… |
+| incantation | `SMSG_SPELL_START` (la barre) ; si on bouge : `SMSG_SPELL_FAILURE` (interrompu) |
+| le sort part | `SMSG_SPELL_GO` (l'animation), puis le coût est payé et la recharge commence |
+| dégâts | `SMSG_SPELLNONMELEEDAMAGELOG` (« Votre Boule de feu inflige 18 points de dégâts ») |
+| soins | `SMSG_SPELLHEALLOG` |
+| aura | les champs `UNIT_FIELD_AURA*` (l'icône) + `SMSG_UPDATE_AURA_DURATION` (le compte à rebours) |
+| tic périodique | `SMSG_PERIODICAURALOG` |
+
+**Les vérifications** : le sort est connu, pas en recharge (la sienne, celle de sa catégorie, et la recharge
+globale de 1,5 s), assez de puissance, une cible vivante et à portée (la portée de mêlée pour les attaques du
+voleur et du guerrier), pas amicale pour un sort offensif, et des points de combo pour un coup de grâce.
+
+**Les auras** sont des champs de l'unité : 48 cases (0-31 positives, 32-47 négatives), chacune avec le numéro du
+sort, 4 bits de drapeaux (annulable, positive/négative), le niveau du lanceur et le nombre de charges. Clic droit
+sur un buff : `CMSG_CANCEL_AURA`.
+
+**Les attaques spéciales** : Attaque pernicieuse = dégâts de l'arme (vitesse « normalisée » : 1,7 pour une dague)
++ puissance d'attaque + bonus, et un point de combo si elle touche. Les points de combo sont des champs du joueur
+(`PLAYER_FIELD_COMBO_TARGET` et un octet de `PLAYER_FIELD_BYTES`) ; Éviscération ajoute 5 dégâts par point et les
+dépense. Frappe héroïque et Attaque du raptor remplacent le **prochain coup** de l'attaque automatique.
+
+**Simplifications** : pas de bonus de dégâts des sorts ni de résistances ; les auras de caractéristiques
+(Robustesse, Armure de givre…) s'affichent mais ne changent pas encore les chiffres ; pas de formes, de vrai
+camouflage, d'invocations, d'enchantements d'arme ; les monstres ne lancent pas de sorts ; les auras ne sont pas
+sauvegardées à la déconnexion.

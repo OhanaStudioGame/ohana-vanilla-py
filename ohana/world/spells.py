@@ -63,8 +63,6 @@ SKILL_FLAG_MAXIMIZED = 0x10
 # Plages de valeurs (comme GetSkillRangeType de CMaNGOS)
 RANGE_NONE, RANGE_LANGUAGE, RANGE_LEVEL, RANGE_MONO, RANGE_RANK = range(5)
 
-# Resultat d'un sort refuse (SpellCastResult)
-SPELL_FAILED_NOT_READY = 0x3C
 
 
 def skill_range_type(category: int, skill_id: int, racial: bool = False) -> int:
@@ -199,16 +197,6 @@ async def handle_set_action_button(s: "WorldSession", p: PacketReader):
     button, packed = p.uint8(), p.uint32()
     if s.player and button < MAX_ACTION_BUTTONS:
         await s.server.chars.set_action_button(s.player.guid, button, packed)
-
-
-async def handle_cast_spell(s: "WorldSession", p: PacketReader):
-    """Pas encore de sorts actifs : on dit poliment au client que ce n'est pas possible,
-    sinon il resterait a attendre une reponse."""
-    spell_id = p.uint32()
-    from .creatures import LOCALE_INDEX
-    log.info("%s veut lancer %s (%d) : pas encore gere", s.player.name if s.player else "?",
-             spell_name(s.server.gamedata, spell_id, LOCALE_INDEX.get(s.locale, 0)), spell_id)
-    await s.send(Opcode.SMSG_CAST_RESULT, struct.pack("<IBB", spell_id, 2, SPELL_FAILED_NOT_READY))
 
 
 async def command_skills(s: "WorldSession"):

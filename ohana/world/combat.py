@@ -174,6 +174,7 @@ class CombatManager:
                 log.exception("Erreur dans la boucle de combat")
 
     async def tick(self, now: float, dt: float):
+        await self.server.auras.tick(now)                  # degats et soins periodiques, fin des buffs
         for s in self.world.online():
             await self.player_tick(s, now, dt)
         for guid in list(self.active):
@@ -281,7 +282,10 @@ class CombatManager:
     async def player_tick(self, s: "WorldSession", now: float, dt: float):
         if s.player is None or s.player.values is None:
             return
-        if not s.dead and s.attacking:
+        if s.casting:
+            from .casting import casting_tick
+            await casting_tick(s, now)
+        if not s.dead and s.attacking and not s.casting:      # on ne frappe pas pendant une incantation
             c = self.creatures.by_guid.get(s.attacking)
             if c is None or c.dead or c.guid not in s.visible_creatures:
                 await self.stop_attack(s, dead=bool(c and c.dead))
@@ -396,6 +400,10 @@ class CombatManager:
         if pl.values.get(F.UNIT_FIELD_BASEATTACKTIME) != speed:
             pl.values.set_uint32(F.UNIT_FIELD_BASEATTACKTIME, speed)
             await self.update_player(s, [F.UNIT_FIELD_BASEATTACKTIME])
+        if s.next_swing:                       # Frappe heroique, Attaque du raptor... remplacent ce coup
+            from .casting import cast_on_next_swing
+            if await cast_on_next_swing(s, c):
+                return speed
         bonus = attack_power(pl.values, pl.cls, pl.level) / 14 * speed / 1000
         damage, hit_info, state = roll_hit(max(1, int(random.uniform(mn, mx) + bonus)))
         if c.evading:
@@ -405,16 +413,33 @@ class CombatManager:
         await self.enter_combat(s)
         if c.evading:
             return speed
-        await self.aggro(c, s)
+        await self.damage_creature(s, c, damage)
         if damage:
             await self.add_rage(s, damage, dealt=True)
-            c.tapper = c.tapper or pl.guid
-            health = max(0, c.values.get(F.UNIT_FIELD_HEALTH) - damage)
-            c.values.set_uint32(F.UNIT_FIELD_HEALTH, health)
-            await self.update_creature(c, [F.UNIT_FIELD_HEALTH])
-            if health == 0:
-                await self.creature_die(c, s)
         return speed
+
+    async def damage_creature(self, s: "WorldSession", c: "Creature", damage: int):
+        """Degats d'un joueur sur une creature (coup ou sort) : aggro, vie, mort."""
+        if c.dead or c.evading:
+            return
+        await self.aggro(c, s)
+        if damage <= 0:
+            return
+        c.tapper = c.tapper or s.player.guid
+        health = max(0, c.values.get(F.UNIT_FIELD_HEALTH) - damage)
+        c.values.set_uint32(F.UNIT_FIELD_HEALTH, health)
+        await self.update_creature(c, [F.UNIT_FIELD_HEALTH])
+        if health == 0:
+            await self.creature_die(c, s)
+
+    async def heal_player(self, target: "WorldSession", amount: int) -> int:
+        v = target.player.values
+        hp, max_hp = v.get(F.UNIT_FIELD_HEALTH), v.get(F.UNIT_FIELD_MAXHEALTH)
+        if target.dead or hp >= max_hp:
+            return 0
+        v.set_uint32(F.UNIT_FIELD_HEALTH, min(max_hp, hp + amount))
+        await self.update_player(target, [F.UNIT_FIELD_HEALTH], [F.UNIT_FIELD_HEALTH])
+        return min(max_hp, hp + amount) - hp
 
     # ------------------------------------------------------------------ la creature
     async def aggro(self, c: "Creature", s: "WorldSession"):
@@ -506,6 +531,11 @@ class CombatManager:
         await self.set_unit_flag(c.values, F.UNIT_FLAG_IN_COMBAT, False)
         await self.update_creature(c, [F.UNIT_FIELD_TARGET, F.UNIT_FIELD_TARGET + 1, F.UNIT_FIELD_FLAGS,
                                        F.UNIT_NPC_FLAGS])
+        await self.server.auras.clear(c.guid)              # les debuffs disparaissent avec la vie
+        from .casting import add_combo_points
+        for s in self.world.online():
+            if s.combo_target == c.guid:
+                await add_combo_points(s, 0, 0)
         for s in self.world.online():                      # tous ceux qui l'attaquaient s'arretent
             if s.attacking == c.guid:
                 await self.stop_attack(s, dead=True)
@@ -535,6 +565,10 @@ class CombatManager:
     async def player_die(self, s: "WorldSession", killer: "Creature"):
         s.dead = True
         await self.stop_attack(s, dead=False)
+        from .casting import interrupt
+        await interrupt(s)
+        await self.server.auras.clear(s.player.guid)
+        s.next_swing = 0
         log.info("%s est tue(e) par %s", s.player.name, self.creature_name(killer, s))
         now = time.monotonic()
         for guid in list(self.active):

@@ -29,6 +29,10 @@ CONTAINER_FIELD_SLOT_1 = ITEM_END + 0x02      # 36 cases x 2 champs : guid de l'
 CONTAINER_END = ITEM_END + 0x4A
 
 # --- Unit
+UNIT_FIELD_AURA = OBJECT_END + 0x29              # 48 auras : le numero du sort (0-31 bonnes, 32-47 mauvaises)
+UNIT_FIELD_AURAFLAGS = OBJECT_END + 0x59         # 4 bits par aura
+UNIT_FIELD_AURALEVELS = OBJECT_END + 0x5F        # 1 octet par aura : niveau du lanceur
+UNIT_FIELD_AURAAPPLICATIONS = OBJECT_END + 0x6B  # 1 octet par aura : nombre de charges - 1
 UNIT_FIELD_TARGET = OBJECT_END + 0x0A        # 2 champs : guid de la cible (affichee aux autres)
 UNIT_FIELD_HEALTH = OBJECT_END + 0x10
 UNIT_FIELD_POWER1 = OBJECT_END + 0x11      # mana
@@ -70,12 +74,14 @@ PLAYER_BYTES_3 = UNIT_END + 0x07                # sexe, ivresse
 PLAYER_VISIBLE_ITEM_1_0 = UNIT_END + 0x48           # modele de l'objet equipe ; 12 champs par emplacement
 VISIBLE_ITEM_STRIDE = 12
 PLAYER_FIELD_INV_SLOT_HEAD = UNIT_END + 0x12A       # 2 champs (un guid) par emplacement, de 0 a 38
+PLAYER_FIELD_COMBO_TARGET = UNIT_END + 0x20E      # 2 champs : sur qui sont les points de combo
 PLAYER_XP = UNIT_END + 0x210
 PLAYER_NEXT_LEVEL_XP = UNIT_END + 0x211
 PLAYER_SKILL_INFO_1_1 = UNIT_END + 0x212           # 128 competences x 3 champs : (id | palier << 16),
 PLAYER_MAX_SKILLS = 128                             # (valeur | max << 16), bonus
 PLAYER_CHARACTER_POINTS1 = UNIT_END + 0x392         # points de talent libres
 PLAYER_FIELD_COINAGE = UNIT_END + 0x3DC
+PLAYER_FIELD_BYTES = UNIT_END + 0x40A             # octet 1 : points de combo
 PLAYER_AMMO_ID = UNIT_END + 0x40B
 PLAYER_FIELD_WATCHED_FACTION_INDEX = UNIT_END + 0x431
 PLAYER_END = UNIT_END + 0x446

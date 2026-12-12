@@ -13,6 +13,7 @@ import time
 from ..config import ROOT
 from ..shared.database import Database
 from .characters import CharacterDB
+from .casting import AuraManager
 from .combat import CombatManager
 from .creatures import CreatureManager
 from .gamedata import GameData
@@ -40,6 +41,7 @@ class WorldServer:
         self.items = ItemManager(world_db, self.gamedata)
         self.world = World(self, float(self.wcfg.get("visibility_distance", 100)), CreatureManager(world_db))
         self.combat = CombatManager(self)
+        self.auras = AuraManager(self)
         self.loot = LootGenerator(world_db)
         self.quests = QuestManager(world_db)
 

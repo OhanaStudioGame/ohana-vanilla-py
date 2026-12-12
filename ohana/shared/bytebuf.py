@@ -74,6 +74,14 @@ class PacketReader:
     def uint64(self) -> int:
         return self._take("<Q")
 
+    def packed_guid(self) -> int:
+        """Guid compresse : un octet-masque, puis seulement les octets non nuls."""
+        mask, guid = self.uint8(), 0
+        for i in range(8):
+            if mask & (1 << i):
+                guid |= self.uint8() << (8 * i)
+        return guid
+
     def float(self) -> float:
         return self._take("<f")
 

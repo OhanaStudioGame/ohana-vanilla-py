@@ -23,7 +23,7 @@ import unicodedata
 
 from ..auth import srp6
 from ..shared.bytebuf import PacketReader, PacketWriter
-from . import chat, equipment, gossip, loot, quests, spells
+from . import casting, chat, equipment, gossip, loot, quests, spells
 from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
@@ -114,6 +114,14 @@ class WorldSession:
         self.aggro_at = 0.0
         self.dead = False
         self.quests = quests.QuestLog(self)
+        # sorts (etape 15)
+        self.casting = None                         # incantation en cours (casting.Cast)
+        self.next_swing = 0                         # sort qui remplacera le prochain coup (Frappe heroique...)
+        self.cooldowns: dict[int, float] = {}       # sort -> fin de la recharge
+        self.category_cooldowns: dict[int, float] = {}
+        self.gcd_until = 0.0                        # recharge globale (1,5 s)
+        self.combo_points = 0
+        self.combo_target = 0
         self.looting = 0                            # guid du corps dont la fenetre de butin est ouverte
         self.vendor = None                          # (guid du PNJ, articles de la boutique ouverte)
         self.opcode = 0                             # opcode du paquet en cours de traitement
@@ -157,7 +165,9 @@ class WorldSession:
             Opcode.CMSG_AUTOSTORE_BAG_ITEM: lambda p: equipment.handle_autostore_bag_item(self, p),
             Opcode.CMSG_SPLIT_ITEM: lambda p: equipment.handle_split_item(self, p),
             Opcode.CMSG_DESTROYITEM: lambda p: equipment.handle_destroy_item(self, p),
-            Opcode.CMSG_CAST_SPELL: lambda p: spells.handle_cast_spell(self, p),
+            Opcode.CMSG_CAST_SPELL: lambda p: casting.handle_cast_spell(self, p),
+            Opcode.CMSG_CANCEL_CAST: lambda p: casting.handle_cancel_cast(self, p),
+            Opcode.CMSG_CANCEL_AURA: lambda p: casting.handle_cancel_aura(self, p),
             Opcode.CMSG_GOSSIP_SELECT_OPTION: lambda p: gossip.handle_gossip_select(self, p),
             Opcode.CMSG_NPC_TEXT_QUERY: lambda p: gossip.handle_npc_text_query(self, p),
             Opcode.CMSG_LIST_INVENTORY: lambda p: gossip.handle_list_inventory(self, p),
@@ -222,6 +232,7 @@ class WorldSession:
         finally:
             if self.player:
                 await self.save_player()
+                self.server.auras.by_unit.pop(self.player.guid, None)     # les auras ne sont pas sauvegardees
                 await self.server.world.remove(self)
             self.writer.close()
             if self.account:
@@ -555,6 +566,8 @@ class WorldSession:
         # uint32 0 = deconnexion autorisee, uint8 1 = immediate (pas d'attente de 20 secondes)
         await self.send(Opcode.SMSG_LOGOUT_RESPONSE, struct.pack("<IB", 0, 1))
         await self.save_player()
+        self.server.auras.by_unit.pop(self.player.guid, None)
+        self.casting = None
         await self.server.world.remove(self)
         log.info("%s quitte le monde", self.player.name)
         self.player = None

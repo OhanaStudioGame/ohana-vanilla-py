@@ -27,6 +27,10 @@ class GameData:
         self.skill_race_class = list(DBCFile(p / "SkillRaceClassInfo.dbc"))
         # Factions (etape 12) : qui est hostile a qui
         self.faction_templates = DBCFile(p / "FactionTemplate.dbc")
+        # Sorts (etape 15) : portee, temps d'incantation, duree
+        self.spell_ranges = DBCFile(p / "SpellRange.dbc")
+        self.spell_cast_times = DBCFile(p / "SpellCastTimes.dbc")
+        self.spell_durations = DBCFile(p / "SpellDuration.dbc")
         log.info("DBC charges depuis %s (%d races, %d classes, %d modeles, %d sorts)", p, self.races.count,
                  self.classes.count, self.display_info.count, self.spells.count)
 
@@ -62,6 +66,17 @@ class GameData:
             if b[1] in a[10:14]:
                 return False
         return bool(a[5] & b[3])
+
+    def is_friendly(self, template_a: int, template_b: int) -> bool:
+        a, b = self.faction_templates.get(template_a), self.faction_templates.get(template_b)
+        if a is None or b is None:
+            return False
+        if b[1]:
+            if b[1] in a[6:10]:
+                return False
+            if b[1] in a[10:14]:
+                return True
+        return bool(a[4] & b[3]) or bool(a[3] & b[4])
 
     def display_scale(self, display_id: int) -> float:
         """Taille du modele = echelle de CreatureDisplayInfo x echelle de CreatureModelData."""
