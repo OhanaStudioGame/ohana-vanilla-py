@@ -1,0 +1,219 @@
+"""
+Le butin (etape 11) : ce que laisse un monstre, et comment on le ramasse.
+
+LES TABLES DE CMANGOS
+  creature_template.LootId           -> quelle table de butin utiliser (souvent = Entry)
+  creature_template.Min/MaxLootGold  -> l'argent (en pieces de cuivre)
+  creature_loot_template             -> une ligne par objet possible :
+      ChanceOrQuestChance  chance en % (negative = objet de quete, visible seulement avec la quete)
+      groupid              0 = tire independamment ; sinon AU PLUS UN objet par groupe
+      mincountOrRef        quantite minimale, ou si negatif : renvoi vers reference_loot_template
+      maxcount             quantite maximale (ou nombre de tirages de la reference)
+  reference_loot_template           -> listes partagees (« objets gris niveau 1-5 », ...)
+
+LES PAQUETS
+  CMSG_LOOT (guid)                 clic droit sur le corps
+  SMSG_LOOT_RESPONSE               guid, type (1 = corps), argent, nb d'objets,
+                                   puis par objet : case, objet, quantite, modele, 0, propriete, type de case
+  CMSG_LOOT_MONEY                  on prend l'argent       -> SMSG_LOOT_CLEAR_MONEY
+  CMSG_AUTOSTORE_LOOT_ITEM (case)  on prend un objet       -> SMSG_LOOT_REMOVED (case) + l'objet dans le sac
+  CMSG_LOOT_RELEASE (guid)         on ferme la fenetre     -> SMSG_LOOT_RELEASE_RESPONSE
+Le corps « scintille » grace au drapeau UNIT_DYNFLAG_LOOTABLE dans UNIT_DYNAMIC_FLAGS.
+
+Simplifications : pas d'objets de quete (pas encore de quetes), pas de conditions, pas de groupe.
+"""
+from __future__ import annotations
+
+import logging
+import random
+import struct
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from ..shared.bytebuf import PacketReader
+from . import update_fields as F
+from .opcodes import Opcode
+
+if TYPE_CHECKING:
+    from .creatures import Creature
+    from .session import WorldSession
+
+log = logging.getLogger("world")
+
+UNIT_DYNFLAG_LOOTABLE = 0x01
+CLIENT_LOOT_CORPSE = 1
+LOOT_SLOT_NORMAL = 0
+MAX_LOOT_ITEMS = 16
+LOOT_DISTANCE = 10.0
+
+
+@dataclass
+class LootItem:
+    slot: int
+    entry: int
+    count: int
+    taken: bool = False
+
+
+@dataclass
+class Loot:
+    owner: int                                   # guid du joueur qui a le droit de piller
+    gold: int = 0
+    items: list[LootItem] = field(default_factory=list)
+
+    def empty(self) -> bool:
+        return not self.gold and all(i.taken for i in self.items)
+
+
+# ---------------------------------------------------------------------- le tirage
+class LootGenerator:
+    def __init__(self, world_db):
+        self.db = world_db
+        self.cache: dict[tuple[str, int], list[dict]] = {}
+
+    async def rows(self, table: str, entry: int) -> list[dict]:
+        key = (table, entry)
+        if key not in self.cache:
+            self.cache[key] = await self.db.query(
+                "SELECT item, ChanceOrQuestChance, groupid, mincountOrRef, maxcount, condition_id"
+                " FROM %s WHERE entry = %%s" % table, (entry,))
+        return self.cache[key]
+
+    async def process(self, table: str, entry: int, out: list[tuple[int, int]], depth: int = 0):
+        """Comme LootTemplate::Process : d'abord les lignes sans groupe, puis un tirage par groupe."""
+        if depth > 5:                                         # securite contre les references en boucle
+            return
+        groups: dict[int, list[dict]] = {}
+        for r in await self.rows(table, entry):
+            chance = float(r["ChanceOrQuestChance"])
+            if chance < 0 or r["condition_id"]:               # objet de quete ou conditionnel : pas encore
+                continue
+            if r["groupid"]:
+                groups.setdefault(r["groupid"], []).append(r)
+            elif chance >= 100 or random.uniform(0, 100) < chance:
+                await self.add(r, out, depth)
+        for rows in groups.values():
+            picked = self.roll_group(rows)
+            if picked:
+                await self.add(picked, out, depth)
+
+    @staticmethod
+    def roll_group(rows: list[dict]) -> dict | None:
+        """Un groupe donne AU PLUS un objet : d'abord ceux qui ont une chance precise (on les cumule),
+        sinon un objet au hasard parmi ceux a chance 0 (« equiprobables »)."""
+        explicit = [r for r in rows if float(r["ChanceOrQuestChance"]) > 0]
+        equal = [r for r in rows if float(r["ChanceOrQuestChance"]) == 0]
+        random.shuffle(explicit)
+        roll = random.uniform(0, 100)
+        for r in explicit:
+            roll -= float(r["ChanceOrQuestChance"])
+            if roll < 0:
+                return r
+        return random.choice(equal) if equal else None
+
+    async def add(self, r: dict, out: list[tuple[int, int]], depth: int):
+        if r["mincountOrRef"] < 0:                             # renvoi vers une liste partagee
+            for _ in range(max(1, r["maxcount"])):
+                await self.process("reference_loot_template", -r["mincountOrRef"], out, depth + 1)
+        else:
+            out.append((r["item"], random.randint(r["mincountOrRef"], max(r["mincountOrRef"], r["maxcount"]))))
+
+    async def generate(self, s: "WorldSession", t: dict, owner: int) -> Loot:
+        loot = Loot(owner)
+        lo, hi = t["MinLootGold"], t["MaxLootGold"]
+        if hi:
+            loot.gold = random.randint(min(lo, hi), hi)
+        items: list[tuple[int, int]] = []
+        if t["LootId"]:
+            await self.process("creature_loot_template", t["LootId"], items)
+        mgr = s.server.items
+        await mgr.load_templates(e for e, _ in items)
+        items = [(e, n) for e, n in items if e in mgr.templates][:MAX_LOOT_ITEMS]
+        loot.items = [LootItem(i, e, n) for i, (e, n) in enumerate(items)]
+        return loot
+
+
+# ---------------------------------------------------------------------- creature morte
+async def on_creature_death(s: "WorldSession", c: "Creature"):
+    """Appele par le combat quand une creature meurt : on tire le butin du joueur `s`."""
+    t = s.server.world.creatures.templates[c.entry]
+    c.loot = await s.server.loot.generate(s, t, s.player.guid)
+    if not c.loot.empty():
+        await set_lootable(s, c, True)
+        log.info("Butin de %s : %d pc, %s", c.entry, c.loot.gold, [(i.entry, i.count) for i in c.loot.items])
+
+
+async def set_lootable(s: "WorldSession", c: "Creature", on: bool):
+    flags = c.values.get(F.UNIT_DYNAMIC_FLAGS)
+    c.values.set_uint32(F.UNIT_DYNAMIC_FLAGS, (flags | UNIT_DYNFLAG_LOOTABLE) if on else (flags & ~UNIT_DYNFLAG_LOOTABLE))
+    await s.server.combat.update_creature(c, [F.UNIT_DYNAMIC_FLAGS])
+
+
+# ---------------------------------------------------------------------- paquets du client
+def lootable_creature(s: "WorldSession", guid: int):
+    c = s.server.world.creatures.by_guid.get(guid)
+    if c is None or not c.dead or getattr(c, "loot", None) is None or c.loot.owner != s.player.guid:
+        return None
+    pl = s.player
+    if (c.x - pl.x) ** 2 + (c.y - pl.y) ** 2 + (c.z - pl.z) ** 2 > LOOT_DISTANCE ** 2:
+        return None
+    return c
+
+
+async def release(s: "WorldSession", guid: int):
+    await s.send(Opcode.SMSG_LOOT_RELEASE_RESPONSE, struct.pack("<QB", guid, 1))
+
+
+async def handle_loot(s: "WorldSession", p: PacketReader):
+    guid = p.uint64()
+    c = lootable_creature(s, guid)
+    if c is None or c.loot.empty():
+        await release(s, guid)
+        return
+    s.looting = guid
+    loot = c.loot
+    items = [i for i in loot.items if not i.taken]
+    data = struct.pack("<QBIB", guid, CLIENT_LOOT_CORPSE, loot.gold, len(items))
+    mgr = s.server.items
+    for i in items:
+        data += struct.pack("<BIIIIIB", i.slot, i.entry, i.count, mgr.templates[i.entry]["displayid"], 0, 0,
+                            LOOT_SLOT_NORMAL)
+    await s.send(Opcode.SMSG_LOOT_RESPONSE, data)
+
+
+async def handle_loot_money(s: "WorldSession", p: PacketReader):
+    c = lootable_creature(s, s.looting)
+    if c is None or not c.loot.gold:
+        return
+    gold, c.loot.gold = c.loot.gold, 0
+    await s.inventory.modify_money(gold)
+    await s.send(Opcode.SMSG_LOOT_CLEAR_MONEY, b"")
+    log.info("%s ramasse %d pc", s.player.name, gold)
+
+
+async def handle_autostore_loot_item(s: "WorldSession", p: PacketReader):
+    from .equipment import EQUIP_ERR_INVENTORY_FULL, send_error
+    slot = p.uint8()
+    c = lootable_creature(s, s.looting)
+    item = next((i for i in c.loot.items if i.slot == slot and not i.taken), None) if c else None
+    if item is None:
+        return
+    inv = s.inventory
+    if not inv.can_store(item.entry, item.count):
+        await send_error(s, EQUIP_ERR_INVENTORY_FULL)
+        return
+    it = await inv.add(item.entry, item.count)
+    item.taken = True
+    await s.send(Opcode.SMSG_LOOT_REMOVED, struct.pack("<B", slot))
+    if it:
+        await inv.push_result(it, item.count, from_npc=False)
+    log.info("%s ramasse %d x %d", s.player.name, item.count, item.entry)
+
+
+async def handle_loot_release(s: "WorldSession", p: PacketReader):
+    guid = p.uint64()
+    s.looting = 0
+    await release(s, guid)
+    c = s.server.world.creatures.by_guid.get(guid)
+    if c is not None and getattr(c, "loot", None) is not None and c.loot.empty() and c.dead:
+        await set_lootable(s, c, False)              # plus rien : le corps ne scintille plus

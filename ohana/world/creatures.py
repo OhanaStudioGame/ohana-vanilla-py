@@ -50,6 +50,7 @@ class Creature:
     tapper: int = 0               # premier joueur a l'avoir frappe : il aura l'experience
     move: tuple | None = None     # deplacement en cours : (debut, x0, y0, z0, x1, y1, z1, duree en s)
     last_dest: tuple | None = None
+    loot: object = None           # butin du corps (etape 11, voir loot.py)
 
     @property
     def guid(self) -> int:

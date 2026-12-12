@@ -20,7 +20,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 8 | Compétences, maîtrises d'armes et d'armures, barre d'action sauvegardée | ✅ |
 | 9 | Gérer l'inventaire : équiper, déplacer, empiler, séparer, détruire | ✅ |
 | 10 | Combat au corps à corps : attaque automatique, poursuite, mort, expérience, niveaux | ✅ |
-| 11 | Butin, monstres agressifs, sacs, sorts… | à venir |
+| 11 | Butin : argent et objets tirés dans les tables de CMaNGOS | ✅ |
+| 12 | Monstres agressifs, sacs, sorts, quêtes… | à venir |
 
 ## Installation
 
@@ -106,6 +107,7 @@ ohana/
     spells.py          sorts de départ, compétences, maîtrises, barre d'action
     equipment.py       gérer l'inventaire : équiper, déplacer, séparer, détruire
     combat.py          combat au corps à corps, poursuite, mort, expérience, niveaux
+    loot.py            le butin : tirage, fenêtre de butin, ramassage
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -393,5 +395,32 @@ on remplit la vie, et les compétences d'armes montent à niveau × 5.
 **Mort et réapparition** : le corps reste jusqu'à la fin du délai `spawntimesecsmin` de la table `creature`, puis
 une créature neuve est recréée à sa place.
 
-**Simplifications** : pas d'esquive, de parade ni d'armure ; les monstres n'attaquent pas d'eux-mêmes ; pas de
-butin ; à la mort on ressuscite sur place avec la moitié de sa vie (pas de fantôme ni de cimetière).
+**Simplifications** : pas d'esquive, de parade ni d'armure ; les monstres n'attaquent pas d'eux-mêmes ; à la mort on ressuscite sur place avec la moitié de sa vie (pas de fantôme ni de cimetière).
+
+## Notes de cours : le butin
+
+**D'où vient le butin.** `creature_template.LootId` désigne une liste dans `creature_loot_template`, et
+`MinLootGold`/`MaxLootGold` donnent l'argent. Chaque ligne de la liste :
+
+| Colonne | Sens |
+|---|---|
+| `ChanceOrQuestChance` | chance en % ; **négative** = objet de quête (seulement si on a la quête) |
+| `groupid` | 0 = tiré indépendamment ; sinon le groupe donne **au plus un** objet |
+| `mincountOrRef` | quantité minimale, ou si **négatif** : renvoi vers `reference_loot_template` |
+| `maxcount` | quantité maximale (ou nombre de tirages de la référence) |
+
+Les références sont des listes partagées : « objets gris de niveau 1 à 5 » (60000) sert à des centaines de monstres.
+Dans un groupe, on cumule d'abord les objets qui ont une chance précise ; si aucun ne sort, on en prend un au hasard
+parmi ceux à chance 0 (équiprobables). C'est exactement `LootTemplate::Process` et `LootGroup::Roll` de CMaNGOS :
+sur 3000 kobolds tirés, la Bougie fondue sort 29,9 % du temps pour 29,8 % dans la table.
+
+**Le corps scintille** grâce au drapeau `UNIT_DYNFLAG_LOOTABLE` (bit 0 de `UNIT_DYNAMIC_FLAGS`), retiré quand
+tout a été pris. Seul le joueur qui a frappé en premier peut piller.
+
+**Les paquets** : `CMSG_LOOT` → `SMSG_LOOT_RESPONSE` (argent + liste des objets avec leur case) ;
+`CMSG_LOOT_MONEY` → `SMSG_LOOT_CLEAR_MONEY` ; `CMSG_AUTOSTORE_LOOT_ITEM` (case) → `SMSG_LOOT_REMOVED`, l'objet
+rangé dans le sac (avec empilement) et le message « Vous recevez le butin » ; `CMSG_LOOT_RELEASE` →
+`SMSG_LOOT_RELEASE_RESPONSE`. Maj + clic pour tout ramasser fonctionne tout seul : le client envoie un paquet par objet.
+
+**Simplifications** : pas d'objets de quête ni de conditions, pas de partage en groupe, et un corps vidé reste
+jusqu'à la réapparition.

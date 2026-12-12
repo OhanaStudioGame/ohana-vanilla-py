@@ -17,6 +17,7 @@ from .combat import CombatManager
 from .creatures import CreatureManager
 from .gamedata import GameData
 from .items import ItemManager
+from .loot import LootGenerator
 from .session import WorldSession
 from .world import World
 
@@ -38,6 +39,7 @@ class WorldServer:
         self.items = ItemManager(world_db, self.gamedata)
         self.world = World(self, float(self.wcfg.get("visibility_distance", 100)), CreatureManager(world_db))
         self.combat = CombatManager(self)
+        self.loot = LootGenerator(world_db)
 
     def uptime_ms(self) -> int:
         """Horloge du serveur en millisecondes (utilisee dans les paquets de mouvement)."""

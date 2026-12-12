@@ -23,7 +23,7 @@ import unicodedata
 
 from ..auth import srp6
 from ..shared.bytebuf import PacketReader, PacketWriter
-from . import chat, equipment, gossip, spells
+from . import chat, equipment, gossip, loot, spells
 from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
@@ -112,6 +112,7 @@ class WorldSession:
         self.combat_until = 0.0
         self.regen_at = 0.0
         self.dead = False
+        self.looting = 0                            # guid du corps dont la fenetre de butin est ouverte
         self.vendor = None                          # (guid du PNJ, articles de la boutique ouverte)
         self.opcode = 0                             # opcode du paquet en cours de traitement
         self._last_vis_check = (0.0, None)
@@ -134,6 +135,10 @@ class WorldSession:
             Opcode.CMSG_ATTACKSWING: lambda p: self.server.combat.handle_attack_swing(self, p),
             Opcode.CMSG_ATTACKSTOP: lambda p: self.server.combat.handle_attack_stop(self, p),
             Opcode.CMSG_REPOP_REQUEST: lambda p: self.server.combat.handle_repop_request(self, p),
+            Opcode.CMSG_LOOT: lambda p: loot.handle_loot(self, p),
+            Opcode.CMSG_LOOT_MONEY: lambda p: loot.handle_loot_money(self, p),
+            Opcode.CMSG_AUTOSTORE_LOOT_ITEM: lambda p: loot.handle_autostore_loot_item(self, p),
+            Opcode.CMSG_LOOT_RELEASE: lambda p: loot.handle_loot_release(self, p),
             Opcode.CMSG_SWAP_INV_ITEM: lambda p: equipment.handle_swap_inv_item(self, p),
             Opcode.CMSG_SWAP_ITEM: lambda p: equipment.handle_swap_item(self, p),
             Opcode.CMSG_AUTOEQUIP_ITEM: lambda p: equipment.handle_autoequip_item(self, p),

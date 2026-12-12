@@ -22,7 +22,7 @@ LES PAQUETS
 LA VIE N'EST QU'UN CHAMP : UNIT_FIELD_HEALTH. Le client dessine la barre de vie et, a 0, l'animation de mort.
 
 Simplifications (pour l'instant) : pas d'esquive/parade/blocage, pas d'armure, les monstres
-n'attaquent pas d'eux-memes, ils courent en ligne droite (pas de carte du terrain), pas de butin,
+n'attaquent pas d'eux-memes, ils courent en ligne droite (pas de carte du terrain),
 et a la mort on ressuscite sur place au lieu de courir en fantome jusqu'a son corps.
 """
 from __future__ import annotations
@@ -473,12 +473,14 @@ class CombatManager:
         log.info("%s tue %s (reapparition dans %d s)", killer.player.name, self.creature_name(c, killer), c.spawntime)
         tapper = self.world.sessions.get(c.tapper) or killer
         t = self.creatures.templates[c.entry]
+        from .loot import on_creature_death
+        await on_creature_death(tapper, c)
         await self.give_xp(tapper, xp_gain(tapper.player.level, c.values.get(F.UNIT_FIELD_LEVEL), t), c.guid)
 
     async def respawn(self, c: "Creature"):
         """Le corps disparait et une creature neuve reapparait a sa place (avec un niveau retire au hasard)."""
         home = c.home or (c.x, c.y, c.z, c.o)
-        c.dead, c.tapper, c.move, c.last_dest = False, 0, None, None
+        c.dead, c.tapper, c.move, c.last_dest, c.loot = False, 0, None, None, None
         self.creatures.relocate(c, *home[:3])
         c.o = home[3]
         c.values = self.creatures.build_values(c, self.server.gamedata)
