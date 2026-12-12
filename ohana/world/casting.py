@@ -64,12 +64,15 @@ SPELL_ATTR_EX_REQ_COMBO_POINTS = 0x00100000 | 0x00400000
 SPELL_ATTR_NO_AURA_CANCEL = 0x80000000
 
 # Effets
-E_SCHOOL_DAMAGE, E_DUMMY, E_APPLY_AURA, E_HEAL = 2, 3, 6, 10
+E_SCHOOL_DAMAGE, E_DUMMY, E_TELEPORT, E_APPLY_AURA, E_HEAL = 2, 3, 5, 6, 10
 E_WEAPON_DAMAGE_NOSCHOOL, E_WEAPON_PERCENT, E_WEAPON_DAMAGE = 17, 31, 58
 E_SCRIPT, E_ATTACK, E_ADD_COMBO, E_NORMALIZED_WEAPON = 77, 78, 80, 121
 WEAPON_EFFECTS = (E_WEAPON_DAMAGE_NOSCHOOL, E_WEAPON_PERCENT, E_WEAPON_DAMAGE, E_NORMALIZED_WEAPON)
 # Auras periodiques
 A_PERIODIC_DAMAGE, A_PERIODIC_HEAL = 3, 8
+A_MOD_REGEN, A_MOD_POWER_REGEN = 84, 85     # manger / boire : vie ou mana toutes les 5 secondes
+AURA_INTERRUPT_NOT_SEATED = 0x40000         # s'arrete si on se leve (manger, boire)
+S_AURA_INTERRUPT = 22
 # Cibles
 T_SELF = (0, 1)
 T_ENEMY = (6, 25, 53)
@@ -100,6 +103,7 @@ class Cast:
     target: tuple                           # ("creature", c) / ("player", session)
     end: float
     pos: tuple
+    item: object = None                     # objet utilise (Pierre de foyer, nourriture...) ou None
 
 
 # ---------------------------------------------------------------------- petits outils
@@ -247,9 +251,9 @@ def in_range(s: "WorldSession", row, target: tuple) -> bool:
     return dist <= rng + 2.0
 
 
-async def start_cast(s: "WorldSession", sid: int, target_guid: int) -> int:
+async def start_cast(s: "WorldSession", sid: int, target_guid: int, item=None) -> int:
     row = spell_row(s, sid)
-    if row is None or sid not in s.known_spells:
+    if row is None or (item is None and sid not in s.known_spells):     # un objet lance son propre sort
         return SPELL_FAILED_NOT_KNOWN
     if s.dead:
         return SPELL_FAILED_CASTER_DEAD
@@ -294,14 +298,60 @@ async def start_cast(s: "WorldSession", sid: int, target_guid: int) -> int:
     if ct > 0:
         # La barre d'incantation : SMSG_SPELL_START a tous ceux qui nous voient
         pl = s.player
-        data = pack_guid(pl.guid) + pack_guid(pl.guid) + struct.pack("<IHI", sid, 0x02, ct)
+        data = pack_guid(item.guid if item else pl.guid) + pack_guid(pl.guid) + struct.pack("<IHI", sid, 0x02, ct)
         data += targets_block(unit_guid(target) if target[0] == "creature" or target[1] is not s else 0)
         await s.server.world.send_to_viewers(s, Opcode.SMSG_SPELL_START, data, include_self=True)
-        s.casting = Cast(sid, target, now + ct / 1000, (pl.x, pl.y, pl.z))
+        s.casting = Cast(sid, target, now + ct / 1000, (pl.x, pl.y, pl.z), item)
         log.info("%s incante %s (%.1f s)", pl.name, name(s, sid), ct / 1000)
         return 0
-    await finish_cast(s, sid, target)
+    await finish_cast(s, sid, target, item)
     return 0
+
+
+# ---------------------------------------------------------------------- utiliser un objet
+async def handle_use_item(s: "WorldSession", p: PacketReader):
+    """CMSG_USE_ITEM : sac, case, numero du sort de l'objet (0-4), puis les cibles comme CMSG_CAST_SPELL.
+    L'objet lance le sort de sa colonne spellid_N si spelltrigger_N = 0 (« Utiliser : »)."""
+    from .items import position
+    bag, slot, index = p.uint8(), p.uint8(), p.uint8()
+    mask = p.uint16() if p.remaining() >= 2 else 0
+    target_guid = p.packed_guid() if mask & (TARGET_FLAG_UNIT | 0x80 | 0x10000) else 0
+    it = s.inventory.items.get(position(bag, slot)) if bag == 255 or 19 <= bag <= 22 else None
+    t = s.server.items.templates.get(it.entry) if it else None
+    if t is None or index > 4:
+        return
+    sid = t["spellid_%d" % (index + 1)]
+    if not sid or t["spelltrigger_%d" % (index + 1)] != 0:
+        return
+    if t["RequiredLevel"] > s.player.level:
+        from .equipment import EQUIP_ERR_CANT_EQUIP_LEVEL_I, send_error
+        await send_error(s, EQUIP_ERR_CANT_EQUIP_LEVEL_I, it, None, t["RequiredLevel"])
+        return
+    error = await start_cast(s, sid, target_guid, item=it)
+    if error:
+        await cast_result(s, sid, error)
+        log.info("%s : %s (objet %d) refuse (raison 0x%02X)", s.player.name, name(s, sid), it.entry, error)
+
+
+async def consume_charge(s: "WorldSession", item, sid: int):
+    """Nourriture, potions... : charges negatives = l'objet est consomme a l'utilisation."""
+    if item is None or s.inventory.items.get(item.slot) is not item:
+        return
+    t = s.server.items.templates[item.entry]
+    for i in range(1, 6):
+        if t["spellid_%d" % i] == sid and t["spellcharges_%d" % i] < 0:
+            await s.inventory.remove(item, 1 if item.count > 1 else None)
+            await s.quests.on_items_changed()
+            return
+
+
+async def teleport_home(s: "WorldSession"):
+    """Pierre de foyer : retour au point de foyer (ici le point de depart de la race)."""
+    map_id, _zone, x, y, z = s.bind
+    if map_id != s.player.map:
+        log.info("%s : foyer sur un autre continent, pas encore gere", s.player.name)
+        return
+    await s.teleport_near(x, y, z, s.player.o)
 
 
 # ---------------------------------------------------------------------- fin d'incantation
@@ -327,7 +377,7 @@ async def casting_tick(s: "WorldSession", now: float):
         if cost and pl.values.get(POWER_FIELD.get(ptype, F.UNIT_FIELD_POWER1)) < cost:
             await cast_result(s, cast.spell, SPELL_FAILED_NO_POWER)
             return
-        await finish_cast(s, cast.spell, cast.target)
+        await finish_cast(s, cast.spell, cast.target, cast.item)
 
 
 async def interrupt(s: "WorldSession", reason: int = SPELL_FAILED_INTERRUPTED):
@@ -362,24 +412,25 @@ async def pay_and_cooldown(s: "WorldSession", sid: int, row):
         s.category_cooldowns[row[S_CATEGORY]] = now + row[S_CAT_RECOVERY] / 1000
 
 
-async def send_spell_go(s: "WorldSession", sid: int, target: tuple):
+async def send_spell_go(s: "WorldSession", sid: int, target: tuple, item=None):
     pl = s.player
     # D'abord la confirmation au lanceur : SMSG_CAST_RESULT avec le statut 0 (« reussi »).
     # Le client 1.12 l'attend pour sortir de l'etat « en train d'incanter » (sinon la barre reste bloquee).
     await s.send(Opcode.SMSG_CAST_RESULT, struct.pack("<IB", sid, 0))
     tg = unit_guid(target)
-    data = pack_guid(pl.guid) + pack_guid(pl.guid) + struct.pack("<IH", sid, 0x100)
+    data = pack_guid(item.guid if item else pl.guid) + pack_guid(pl.guid) + struct.pack("<IH", sid, 0x100)
     data += struct.pack("<BQB", 1, tg, 0)                              # 1 cible touchee, 0 ratee
     data += targets_block(tg if target[1] is not s else 0)
     await s.server.world.send_to_viewers(s, Opcode.SMSG_SPELL_GO, data, include_self=True)
 
 
-async def finish_cast(s: "WorldSession", sid: int, target: tuple):
+async def finish_cast(s: "WorldSession", sid: int, target: tuple, item=None):
     row = spell_row(s, sid)
     await pay_and_cooldown(s, sid, row)
-    await send_spell_go(s, sid, target)
+    await send_spell_go(s, sid, target, item)
     log.info("%s lance %s", s.player.name, name(s, sid))
     await apply_effects(s, sid, row, target)
+    await consume_charge(s, item, sid)
 
 
 # ---------------------------------------------------------------------- les effets
@@ -408,9 +459,11 @@ async def apply_effects(s: "WorldSession", sid: int, row, target: tuple, weapon_
                 weapon_pct = value
             else:
                 weapon_bonus += value
+        elif effect == E_TELEPORT:
+            await teleport_home(s)
         elif effect == E_ADD_COMBO and tgt[0] == "creature":
             combo_gain = max(1, value)                      # donne apres le coup, s'il touche
-        elif effect not in (E_DUMMY,):
+        elif effect not in (E_DUMMY, E_SCRIPT):
             log.info("   effet %d de %s : pas encore gere", effect, name(s, sid))
     hit = True
     if has_weapon and target[0] == "creature":
@@ -533,6 +586,7 @@ class Aura:
     expires: float | None                 # None = permanente
     periodic: list = field(default_factory=list)    # [type d'aura, valeur, intervalle en s, prochain tic]
     positive: bool = True
+    interrupt: int = 0                    # AuraInterruptFlags : quand l'aura s'arrete d'elle-meme
 
 
 class AuraManager:
@@ -559,13 +613,15 @@ class AuraManager:
             slot = next((x for x in slots if x not in used), None)
             if slot is None:
                 return
-            old = Aura(sid, s.player.guid, slot, None, positive=positive)
+            old = Aura(sid, s.player.guid, slot, None, positive=positive, interrupt=row[S_AURA_INTERRUPT])
             auras.append(old)
         old.expires = now + dur / 1000 if dur > 0 else None
         old.periodic = []
         for i in idx:
             aura_type, amp = row[S_AURA + i], row[S_AMPLITUDE + i]
-            if aura_type in (A_PERIODIC_DAMAGE, A_PERIODIC_HEAL) and amp:
+            if aura_type in (A_MOD_REGEN, A_MOD_POWER_REGEN) and not amp:
+                amp = 5000                                    # manger / boire : un tic toutes les 5 secondes
+            if aura_type in (A_PERIODIC_DAMAGE, A_PERIODIC_HEAL, A_MOD_REGEN, A_MOD_POWER_REGEN) and amp:
                 old.periodic.append([aura_type, effect_value(row, i, s.player.level), amp / 1000, now + amp / 1000, i])
         await self.write(target, old, True, s.player.level, row)
         if target[0] == "player" and dur > 0:
@@ -634,6 +690,10 @@ class AuraManager:
             data += struct.pack("<IIIi", amount, row[S_SCHOOL], 0, 0)
         else:
             data += struct.pack("<I", amount)
+        if aura_type in (A_MOD_REGEN, A_MOD_POWER_REGEN):          # manger / boire : pas de message
+            if target[0] == "player":
+                await self.regen(target[1], aura_type, amount)
+            return
         if target[0] == "creature":
             await server.combat.to_creature_viewers(target[1], Opcode.SMSG_PERIODICAURALOG, data)
             if aura_type == A_PERIODIC_DAMAGE and caster is not None:
@@ -642,6 +702,20 @@ class AuraManager:
             await server.world.send_to_viewers(target[1], Opcode.SMSG_PERIODICAURALOG, data, include_self=True)
             if aura_type == A_PERIODIC_HEAL:
                 await server.combat.heal_player(target[1], amount)
+
+
+    async def regen(self, s: "WorldSession", aura_type: int, amount: int):
+        v = s.player.values
+        if aura_type == A_MOD_REGEN:
+            await self.server.combat.heal_player(s, amount)
+        elif v.get(F.UNIT_FIELD_MAXPOWER1):
+            v.set_uint32(F.UNIT_FIELD_POWER1, min(v.get(F.UNIT_FIELD_MAXPOWER1), v.get(F.UNIT_FIELD_POWER1) + amount))
+            await self.server.combat.update_player(s, [F.UNIT_FIELD_POWER1])
+
+    async def interrupt(self, guid: int, flag: int):
+        """Retire les auras qui s'arretent sur cet evenement (ex. se lever arrete de manger)."""
+        for a in [a for a in self.auras(guid) if a.interrupt & flag]:
+            await self.remove(guid, a)
 
 
 async def handle_cancel_aura(s: "WorldSession", p: PacketReader):

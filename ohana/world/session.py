@@ -122,6 +122,7 @@ class WorldSession:
         self.gcd_until = 0.0                        # recharge globale (1,5 s)
         self.combo_points = 0
         self.combo_target = 0
+        self.bind = None                            # point de foyer : (carte, zone, x, y, z)
         self.looting = 0                            # guid du corps dont la fenetre de butin est ouverte
         self.vendor = None                          # (guid du PNJ, articles de la boutique ouverte)
         self.opcode = 0                             # opcode du paquet en cours de traitement
@@ -168,6 +169,7 @@ class WorldSession:
             Opcode.CMSG_CAST_SPELL: lambda p: casting.handle_cast_spell(self, p),
             Opcode.CMSG_CANCEL_CAST: lambda p: casting.handle_cancel_cast(self, p),
             Opcode.CMSG_CANCEL_AURA: lambda p: casting.handle_cancel_aura(self, p),
+            Opcode.CMSG_USE_ITEM: lambda p: casting.handle_use_item(self, p),
             Opcode.CMSG_GOSSIP_SELECT_OPTION: lambda p: gossip.handle_gossip_select(self, p),
             Opcode.CMSG_NPC_TEXT_QUERY: lambda p: gossip.handle_npc_text_query(self, p),
             Opcode.CMSG_LIST_INVENTORY: lambda p: gossip.handle_list_inventory(self, p),
@@ -399,9 +401,15 @@ class WorldSession:
         # 2. Donnees de compte (macros, options...) : 8 empreintes MD5 vides
         await self.send(Opcode.SMSG_ACCOUNT_DATA_TIMES, bytes(8 * 16))
         await self.send(Opcode.SMSG_SET_REST_START, struct.pack("<I", 0))
-        # 3. Point de retour de la pierre de foyer : le point de depart
+        # 3. Point de retour de la pierre de foyer : le point de depart de la race (playercreateinfo)
+        start = await self.server.world_db.query_one(
+            "SELECT map, zone, position_x, position_y, position_z FROM playercreateinfo WHERE race = %s AND class = %s",
+            (pl.race, pl.cls))
+        self.bind = (start["map"], start["zone"], start["position_x"], start["position_y"], start["position_z"]) \
+            if start else (pl.map, pl.zone, pl.x, pl.y, pl.z)
+        bm, bz, bx, by, bzz = self.bind
         await self.send(Opcode.SMSG_BINDPOINTUPDATE,
-                        PacketWriter().float(pl.x).float(pl.y).float(pl.z).uint32(pl.map).uint32(pl.zone).data())
+                        PacketWriter().float(bx).float(by).float(bzz).uint32(bm).uint32(bz).data())
         await self.send(Opcode.SMSG_TUTORIAL_FLAGS, struct.pack("<8I", *([0xFFFFFFFF] * 8)))
         # 4. Sorts de depart (livre de sorts) et barre d'action (voir spells.py)
         known_spells = await spells.initial_spells(self, pl.race, pl.cls)
@@ -505,14 +513,30 @@ class WorldSession:
         pl = self.player
         pl.move_flags = p.uint32()                   # avance, recule, saute, nage...
         p.uint32()                                   # horodatage du client
+        old = (pl.x, pl.y)
         pl.x, pl.y, pl.z, pl.o = p.float(), p.float(), p.float(), p.float()
         await self.server.world.send_to_viewers(self, self.opcode, pack_guid(pl.guid) + p.data)
+        if abs(pl.x - old[0]) + abs(pl.y - old[1]) > 0.1:   # bouger = se lever
+            await self.server.auras.interrupt(pl.guid, casting.AURA_INTERRUPT_NOT_SEATED)
         # Visibilite recalculee au plus toutes les secondes, ou si on a bouge de plus de 10 metres
         now = time.monotonic()
         last_t, last_pos = self._last_vis_check
         if last_pos is None or now - last_t > 1.0 or abs(pl.x - last_pos[0]) + abs(pl.y - last_pos[1]) > 10:
             self._last_vis_check = (now, (pl.x, pl.y))
             await self.server.world.update_visibility(self)
+
+    async def teleport_near(self, x: float, y: float, z: float, o: float):
+        """Teleportation sur la meme carte : MSG_MOVE_TELEPORT_ACK (guid, compteur, infos de mouvement).
+        Le client se deplace et repond MSG_MOVE_TELEPORT_ACK ; les autres voient un saut de position."""
+        pl = self.player
+        self._teleport_counter = getattr(self, "_teleport_counter", 0) + 1
+        move = struct.pack("<IIffffI", 0, self.server.uptime_ms(), x, y, z, o, 0)
+        await self.send(Opcode.MSG_MOVE_TELEPORT_ACK, pack_guid(pl.guid) + struct.pack("<I", self._teleport_counter) + move)
+        pl.x, pl.y, pl.z, pl.o = x, y, z, o
+        await self.server.world.send_to_viewers(self, Opcode.MSG_MOVE_HEARTBEAT, pack_guid(pl.guid) + move)
+        self._last_vis_check = (time.monotonic(), (x, y))
+        await self.server.world.update_visibility(self)
+        log.info("%s est teleporte(e) en (%.1f, %.1f, %.1f)", pl.name, x, y, z)
 
     async def handle_standstate(self, p: PacketReader):
         """/assis, /debout, /dormir : notre premiere mise a jour de VALEURS.
@@ -521,6 +545,8 @@ class WorldSession:
             return
         state = p.uint8()
         pl = self.player
+        if state == 0:                               # debout : on arrete de manger / boire
+            await self.server.auras.interrupt(pl.guid, casting.AURA_INTERRUPT_NOT_SEATED)
         pl.values.set_byte(UNIT_FIELD_BYTES_1, 0, state)
         await self.send(Opcode.SMSG_STANDSTATE_UPDATE, bytes([state]))
         await self.server.world.send_to_viewers(self, Opcode.SMSG_UPDATE_OBJECT,
