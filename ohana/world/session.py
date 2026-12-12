@@ -23,7 +23,7 @@ import unicodedata
 
 from ..auth import srp6
 from ..shared.bytebuf import PacketReader, PacketWriter
-from . import chat, gossip, spells
+from . import chat, equipment, gossip, spells
 from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
@@ -103,6 +103,8 @@ class WorldSession:
         self.inventory = Inventory(self)
         self.gossip = None                          # (guid du PNJ, choix du menu affiche)
         self.skills = []                            # [(competence, palier, valeur, max)]
+        self.known_spells = set()
+        self.proficiency = (0, 0)                   # masques des sous-classes d'armes et d'armures
         self.vendor = None                          # (guid du PNJ, articles de la boutique ouverte)
         self.opcode = 0                             # opcode du paquet en cours de traitement
         self._last_vis_check = (0.0, None)
@@ -122,6 +124,12 @@ class WorldSession:
             Opcode.CMSG_ITEM_QUERY_SINGLE: self.handle_item_query,
             Opcode.CMSG_GOSSIP_HELLO: lambda p: gossip.handle_gossip_hello(self, p),
             Opcode.CMSG_SET_ACTION_BUTTON: lambda p: spells.handle_set_action_button(self, p),
+            Opcode.CMSG_SWAP_INV_ITEM: lambda p: equipment.handle_swap_inv_item(self, p),
+            Opcode.CMSG_SWAP_ITEM: lambda p: equipment.handle_swap_item(self, p),
+            Opcode.CMSG_AUTOEQUIP_ITEM: lambda p: equipment.handle_autoequip_item(self, p),
+            Opcode.CMSG_AUTOSTORE_BAG_ITEM: lambda p: equipment.handle_autostore_bag_item(self, p),
+            Opcode.CMSG_SPLIT_ITEM: lambda p: equipment.handle_split_item(self, p),
+            Opcode.CMSG_DESTROYITEM: lambda p: equipment.handle_destroy_item(self, p),
             Opcode.CMSG_CAST_SPELL: lambda p: spells.handle_cast_spell(self, p),
             Opcode.CMSG_GOSSIP_SELECT_OPTION: lambda p: gossip.handle_gossip_select(self, p),
             Opcode.CMSG_NPC_TEXT_QUERY: lambda p: gossip.handle_npc_text_query(self, p),
@@ -359,6 +367,8 @@ class WorldSession:
         await self.send(Opcode.SMSG_TUTORIAL_FLAGS, struct.pack("<8I", *([0xFFFFFFFF] * 8)))
         # 4. Sorts de depart (livre de sorts) et barre d'action (voir spells.py)
         known_spells = await spells.initial_spells(self, pl.race, pl.cls)
+        self.known_spells = set(known_spells)
+        self.proficiency = spells.proficiencies(gd, known_spells)          # (armes, armures)
         await spells.send_initial_spells(self, known_spells)
         await spells.send_action_buttons(self, c)
         # 5. Reputations (64 factions, toutes neutres pour l'instant)
@@ -402,7 +412,7 @@ class WorldSession:
             await self.send(Opcode.SMSG_UPDATE_OBJECT, packet)
         await self.send(Opcode.SMSG_INIT_WORLD_STATES, PacketWriter().uint32(pl.map).uint32(pl.zone).uint16(0).data())
         # Ce que le personnage a le droit d'equiper (sinon tout est rouge chez les marchands)
-        await spells.send_proficiencies(self, *spells.proficiencies(gd, known_spells))
+        await spells.send_proficiencies(self, *self.proficiency)
 
         # 8. Premiere connexion : la cinematique d'introduction de la race
         if c["first_login"]:

@@ -18,7 +18,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 6 | Équipement de départ : objets, inventaire, fiches d'objets | ✅ |
 | 7 | Dialogues, textes des PNJ, vendeurs (achat, vente), argent | ✅ |
 | 8 | Compétences, maîtrises d'armes et d'armures, barre d'action sauvegardée | ✅ |
-| 9 | Gérer l'inventaire, PNJ qui bougent, combat… | à venir |
+| 9 | Gérer l'inventaire : équiper, déplacer, empiler, séparer, détruire | ✅ |
+| 10 | Sacs, PNJ qui bougent, combat… | à venir |
 
 ## Installation
 
@@ -102,6 +103,7 @@ ohana/
     inventory.py       l'inventaire en jeu : ajouter, empiler, retirer, argent
     gossip.py          dialogues, textes des PNJ, vendeurs
     spells.py          sorts de départ, compétences, maîtrises, barre d'action
+    equipment.py       gérer l'inventaire : équiper, déplacer, séparer, détruire
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -318,3 +320,34 @@ et `action | type << 24` (0 sort, 64 macro, 128 objet), ou 0 pour vider le bouto
 
 **Lancer un sort** envoie `CMSG_CAST_SPELL`. Comme les sorts ne sont pas encore programmés, le serveur répond
 `SMSG_CAST_RESULT` « échec : pas encore prêt », sinon le client attendrait une réponse.
+
+## Notes de cours : gérer l'inventaire
+
+**Tout passe par des numéros d'emplacement.** Le sac à dos et l'équipement sont dans le « sac » 255 (le joueur
+lui-même) : 0-18 équipement, 19-22 sacs, 23-38 sac à dos. Les paquets du client ne parlent que de ça :
+
+| Geste dans le jeu | Paquet |
+|---|---|
+| glisser-déposer | `CMSG_SWAP_INV_ITEM` (source, cible) ou `CMSG_SWAP_ITEM` (sac + emplacement des deux côtés) |
+| clic droit sur un objet du sac | `CMSG_AUTOEQUIP_ITEM` : le serveur choisit l'emplacement |
+| déposer sur l'icône du sac | `CMSG_AUTOSTORE_BAG_ITEM` : première case libre |
+| Maj + clic sur une pile | `CMSG_SPLIT_ITEM` (… et la quantité) |
+| jeter à la poubelle | `CMSG_DESTROYITEM` |
+
+**Le serveur vérifie tout**, car le client pourrait mentir : l'emplacement correspond au type d'objet
+(`InventoryType`), la classe et la race sont autorisées, le niveau requis est atteint, le personnage a la
+**maîtrise** (étape 8) et la compétence requise, il sait manier deux armes (sort 674 « Ambidextrie »)
+pour une arme dans la main gauche, il n'a pas d'arme à deux mains équipée pour un bouclier…
+
+**Un refus**, c'est `SMSG_INVENTORY_CHANGE_FAILURE` : un code d'erreur et les guids des objets concernés.
+Le client a déjà tous les messages en français (« Il faut être de niveau 3… », « Vous ne savez pas utiliser
+ce type d'objet ») et remet l'objet à sa place.
+
+**Une réussite**, c'est le nouvel état : les guids rangés dans `PLAYER_FIELD_INV_SLOT_*` et la tenue visible
+`PLAYER_VISIBLE_ITEM_*`, qu'on envoie aussi aux joueurs proches pour qu'ils voient ta nouvelle arme.
+Un objet « Lié quand équipé » reçoit le drapeau *lié* au moment où on l'équipe.
+
+**Échanger deux objets dans la base** : la contrainte `UNIQUE (owner, slot)` refuserait de mettre un objet
+dans une case encore occupée. On passe donc par des emplacements provisoires négatifs, dans une seule transaction.
+
+**Arme à deux mains** : comme dans le vrai jeu, l'objet de la main gauche retourne tout seul dans le sac.

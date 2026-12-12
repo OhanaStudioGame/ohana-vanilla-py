@@ -134,6 +134,18 @@ class CharacterDB:
     async def set_item_count(self, low: int, count: int) -> None:
         await asyncio.to_thread(self._run, "UPDATE items SET count = ? WHERE guid = ?", (count, low), False)
 
+    async def move_items(self, moves: list[tuple[int, int]]) -> None:
+        """[(objet, nouvel emplacement)] en une transaction. Pour un echange on passe par un emplacement
+        provisoire negatif, sinon la contrainte UNIQUE (owner, slot) refuserait la premiere ecriture."""
+        def run():
+            with self._lock:
+                for i, (low, _slot) in enumerate(moves):
+                    self._conn.execute("UPDATE items SET slot = ? WHERE guid = ?", (-1 - i, low))
+                for low, slot in moves:
+                    self._conn.execute("UPDATE items SET slot = ? WHERE guid = ?", (slot, low))
+                self._conn.commit()
+        await asyncio.to_thread(run)
+
     async def delete_item(self, low: int) -> None:
         await asyncio.to_thread(self._run, "DELETE FROM items WHERE guid = ?", (low,), False)
 
