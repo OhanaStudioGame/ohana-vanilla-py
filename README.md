@@ -22,7 +22,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 10 | Combat au corps à corps : attaque automatique, poursuite, mort, expérience, niveaux | ✅ |
 | 11 | Butin : argent et objets tirés dans les tables de CMaNGOS | ✅ |
 | 12 | Monstres agressifs : factions hostiles et rayon d'aggro | ✅ |
-| 13 | Quêtes, sacs, sorts… | à venir |
+| 13 | Quêtes : « ! » et « ? », accepter, tuer, ramasser, rendre, chaînes de quêtes | ✅ |
+| 14 | Sacs, sorts, maîtres de classe, monture… | à venir |
 
 ## Installation
 
@@ -109,6 +110,7 @@ ohana/
     equipment.py       gérer l'inventaire : équiper, déplacer, séparer, détruire
     combat.py          combat au corps à corps, poursuite, mort, expérience, niveaux
     loot.py            le butin : tirage, fenêtre de butin, ramassage
+    quests.py          les quêtes : symboles, journal, objectifs, récompenses
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -445,3 +447,49 @@ de `ExtraFlags`, et les créatures marquées non attaquables ou immunisées cont
 
 **Simplification** : pas de ligne de vue (un monstre derrière un mur te voit quand même), et un monstre ne prévient
 pas ses voisins (pas d'appel à l'aide).
+
+## Notes de cours : les quêtes
+
+**Les tables.** `quest_template` (une ligne par quête : niveaux, prérequis, textes, objectifs, récompenses),
+`locales_quest` (les textes français, colonnes `*_loc2`), `creature_questrelation` (qui **donne** la quête) et
+`creature_involvedrelation` (qui la **termine**). Les 4245 quêtes sont chargées en mémoire au démarrage.
+
+**Le « ! » et le « ? »** : quand un PNJ apparaît, le client envoie `CMSG_QUESTGIVER_STATUS_QUERY` et le serveur
+répond un numéro (`getDialogStatus` de CMaNGOS) : 5 = « ! » jaune (quête disponible), 1 = « ! » gris (bientôt :
+niveau trop bas), 7 = « ? » jaune (à rendre), 3 = « ? » gris (en cours), 2 = rien (quête grise, trop facile).
+Après chaque changement (quête acceptée, terminée, rendue, niveau gagné), le serveur renvoie les symboles de tous
+les donneurs visibles.
+
+**Peut-on prendre la quête ?** Race et classe (`RequiredRaces`, `RequiredClasses`, des masques), niveau minimum,
+pas déjà faite (sauf répétable), quêtes préalables : `PrevQuestId` (positif = rendue, négatif = en cours), plus
+les quêtes dont le `NextQuestId` pointe vers celle-ci. Un seul prérequis rempli suffit, comme dans CMaNGOS.
+`ExclusiveGroup` : une seule quête du groupe.
+
+**Le journal est dans les champs du joueur** : 20 emplacements de 3 champs à partir de `PLAYER_QUEST_LOG_1_1` —
+le numéro de la quête, puis 4 compteurs de 6 bits (les monstres tués) et un octet d'état (bit 0 = terminée).
+Le client demande les textes avec `CMSG_QUEST_QUERY` et compte lui-même les objets dans les sacs.
+Côté serveur, l'état est sauvegardé dans la table `quest_status`.
+
+**Le parcours :**
+
+| Étape | Paquets |
+|---|---|
+| parler au PNJ | `CMSG_QUESTGIVER_HELLO` ou `CMSG_GOSSIP_HELLO` → liste des quêtes, ou le détail s'il n'y en a qu'une |
+| lire la quête | `CMSG_QUESTGIVER_QUERY_QUEST` → `SMSG_QUESTGIVER_QUEST_DETAILS` |
+| accepter | `CMSG_QUESTGIVER_ACCEPT_QUEST` → la quête entre dans le journal (+ la lettre à porter, `SrcItemId`) |
+| tuer | `SMSG_QUESTUPDATE_ADD_KILL` (« Kobold vermine tué : 3/10 ») |
+| ramasser | `SMSG_QUESTUPDATE_ADD_ITEM` ; les objets de quête (chance négative dans le butin) ne tombent que si on en a besoin |
+| objectifs remplis | `SMSG_QUESTUPDATE_COMPLETE` (« … (Terminée) ») |
+| rendre | `CMSG_QUESTGIVER_COMPLETE_QUEST` → `SMSG_QUESTGIVER_REQUEST_ITEMS` puis `SMSG_QUESTGIVER_OFFER_REWARD` |
+| choisir la récompense | `CMSG_QUESTGIVER_CHOOSE_REWARD` → `SMSG_QUESTGIVER_QUEST_COMPLETE` (XP, argent, objets) |
+| abandonner | `CMSG_QUESTLOG_REMOVE_QUEST` |
+
+Une quête sans objectif (« Allez parler au maréchal McBride ») est terminée dès qu'on l'accepte.
+Après une récompense, si le même PNJ donne la suite de la chaîne (`NextQuestInChain`), son détail s'ouvre tout seul.
+
+**L'expérience d'une quête** vient de `RewMoneyMaxLevel` / 0,6, réduite si le joueur a plus de 5 niveaux d'avance
+(`Quest::XPValue`).
+
+**Simplifications** : pas de quêtes données par des objets ou des panneaux (« Avis de recherche »), pas
+d'exploration de zones, pas de réputation, pas de quêtes à durée limitée, pas de partage en groupe, pas de sorts
+en récompense.

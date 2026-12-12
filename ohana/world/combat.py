@@ -514,6 +514,7 @@ class CombatManager:
         log.info("%s tue %s (reapparition dans %d s)", killer.player.name, self.creature_name(c, killer), c.spawntime)
         tapper = self.world.sessions.get(c.tapper) or killer
         t = self.creatures.templates[c.entry]
+        await tapper.quests.on_kill(c.entry, c.guid)         # « Kobold vermine tue : 3/10 »
         from .loot import on_creature_death
         await on_creature_death(tapper, c)
         await self.give_xp(tapper, xp_gain(tapper.player.level, c.values.get(F.UNIT_FIELD_LEVEL), t), c.guid)
@@ -603,6 +604,7 @@ class CombatManager:
         await self.update_player(s, fields, [F.UNIT_FIELD_LEVEL, F.UNIT_FIELD_HEALTH, F.UNIT_FIELD_MAXHEALTH])
         await self.server.chars.set_level_xp(pl.guid, level, pl.values.get(F.PLAYER_XP))
         log.info("\x1b[93m%s passe niveau %d\x1b[0m", pl.name, level)
+        await s.quests.refresh_givers()                  # de nouvelles quetes deviennent accessibles
 
 
 async def command_level(s: "WorldSession", args: list[str]):

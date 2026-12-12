@@ -23,7 +23,7 @@ import unicodedata
 
 from ..auth import srp6
 from ..shared.bytebuf import PacketReader, PacketWriter
-from . import chat, equipment, gossip, loot, spells
+from . import chat, equipment, gossip, loot, quests, spells
 from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
@@ -113,6 +113,7 @@ class WorldSession:
         self.regen_at = 0.0
         self.aggro_at = 0.0
         self.dead = False
+        self.quests = quests.QuestLog(self)
         self.looting = 0                            # guid du corps dont la fenetre de butin est ouverte
         self.vendor = None                          # (guid du PNJ, articles de la boutique ouverte)
         self.opcode = 0                             # opcode du paquet en cours de traitement
@@ -136,6 +137,16 @@ class WorldSession:
             Opcode.CMSG_ATTACKSWING: lambda p: self.server.combat.handle_attack_swing(self, p),
             Opcode.CMSG_ATTACKSTOP: lambda p: self.server.combat.handle_attack_stop(self, p),
             Opcode.CMSG_REPOP_REQUEST: lambda p: self.server.combat.handle_repop_request(self, p),
+            Opcode.CMSG_QUESTGIVER_STATUS_QUERY: lambda p: quests.handle_status_query(self, p),
+            Opcode.CMSG_QUESTGIVER_HELLO: lambda p: quests.handle_questgiver_hello(self, p),
+            Opcode.CMSG_QUESTGIVER_QUERY_QUEST: lambda p: quests.handle_query_quest(self, p),
+            Opcode.CMSG_QUESTGIVER_ACCEPT_QUEST: lambda p: quests.handle_accept_quest(self, p),
+            Opcode.CMSG_QUESTGIVER_COMPLETE_QUEST: lambda p: quests.handle_complete_quest(self, p),
+            Opcode.CMSG_QUESTGIVER_REQUEST_REWARD: lambda p: quests.handle_request_reward(self, p),
+            Opcode.CMSG_QUESTGIVER_CHOOSE_REWARD: lambda p: quests.handle_choose_reward(self, p),
+            Opcode.CMSG_QUESTGIVER_CANCEL: lambda p: quests.handle_cancel(self, p),
+            Opcode.CMSG_QUESTLOG_REMOVE_QUEST: lambda p: quests.handle_remove_quest(self, p),
+            Opcode.CMSG_QUEST_QUERY: lambda p: quests.handle_quest_query(self, p),
             Opcode.CMSG_LOOT: lambda p: loot.handle_loot(self, p),
             Opcode.CMSG_LOOT_MONEY: lambda p: loot.handle_loot_money(self, p),
             Opcode.CMSG_AUTOSTORE_LOOT_ITEM: lambda p: loot.handle_autostore_loot_item(self, p),
@@ -424,6 +435,8 @@ class WorldSession:
             self.inventory.items[it["slot"]] = inv_item
             block = create_block(ig, TYPEID_ITEM, UPDATEFLAG_ALL, (0, 0, 0, 0), now, inv_item.values)
             (equipped_blocks if it["slot"] < EQUIPMENT_END else bag_blocks).append(block)
+        # Le journal de quetes : lui aussi dans les champs du joueur
+        await self.quests.load(values)
         flags = UPDATEFLAG_SELF | UPDATEFLAG_ALL | UPDATEFLAG_LIVING | UPDATEFLAG_HAS_POSITION
         player_block = create_block(guid, TYPEID_PLAYER, flags, (pl.x, pl.y, pl.z, pl.o), now, values)
         # Ordre de CMaNGOS : objets equipes, le joueur, puis le reste de l'inventaire

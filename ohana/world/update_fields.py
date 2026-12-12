@@ -60,6 +60,7 @@ UNIT_END = OBJECT_END + 0xB6
 
 # --- Player
 PLAYER_FLAGS = UNIT_END + 0x02
+PLAYER_QUEST_LOG_1_1 = UNIT_END + 0x0A         # 20 quetes x 3 champs : id, compteurs + etat, minuteur
 PLAYER_BYTES = UNIT_END + 0x05                  # peau, visage, coiffure, couleur des cheveux
 PLAYER_BYTES_2 = UNIT_END + 0x06                # pilosite faciale, ..., etat de repos
 PLAYER_BYTES_3 = UNIT_END + 0x07                # sexe, ivresse

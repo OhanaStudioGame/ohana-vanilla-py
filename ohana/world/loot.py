@@ -20,7 +20,8 @@ LES PAQUETS
   CMSG_LOOT_RELEASE (guid)         on ferme la fenetre     -> SMSG_LOOT_RELEASE_RESPONSE
 Le corps « scintille » grace au drapeau UNIT_DYNFLAG_LOOTABLE dans UNIT_DYNAMIC_FLAGS.
 
-Simplifications : pas d'objets de quete (pas encore de quetes), pas de conditions, pas de groupe.
+Les objets de quete (chance negative) ne tombent que si le joueur en a encore besoin.
+Simplifications : pas de conditions, pas de groupe.
 """
 from __future__ import annotations
 
@@ -79,23 +80,28 @@ class LootGenerator:
                 " FROM %s WHERE entry = %%s" % table, (entry,))
         return self.cache[key]
 
-    async def process(self, table: str, entry: int, out: list[tuple[int, int]], depth: int = 0):
+    async def process(self, table: str, entry: int, out: list[tuple[int, int]], depth: int = 0, needs=None):
         """Comme LootTemplate::Process : d'abord les lignes sans groupe, puis un tirage par groupe."""
         if depth > 5:                                         # securite contre les references en boucle
             return
         groups: dict[int, list[dict]] = {}
         for r in await self.rows(table, entry):
             chance = float(r["ChanceOrQuestChance"])
-            if chance < 0 or r["condition_id"]:               # objet de quete ou conditionnel : pas encore
+            if r["condition_id"]:                             # conditions : pas encore
+                continue
+            if chance < 0:
+                # Objet de quete : seulement si le joueur en a encore besoin (chance = -valeur)
+                if needs and r["mincountOrRef"] >= 0 and needs(r["item"]) and random.uniform(0, 100) < -chance:
+                    await self.add(r, out, depth, needs)
                 continue
             if r["groupid"]:
                 groups.setdefault(r["groupid"], []).append(r)
             elif chance >= 100 or random.uniform(0, 100) < chance:
-                await self.add(r, out, depth)
+                await self.add(r, out, depth, needs)
         for rows in groups.values():
             picked = self.roll_group(rows)
             if picked:
-                await self.add(picked, out, depth)
+                await self.add(picked, out, depth, needs)
 
     @staticmethod
     def roll_group(rows: list[dict]) -> dict | None:
@@ -111,10 +117,10 @@ class LootGenerator:
                 return r
         return random.choice(equal) if equal else None
 
-    async def add(self, r: dict, out: list[tuple[int, int]], depth: int):
+    async def add(self, r: dict, out: list[tuple[int, int]], depth: int, needs=None):
         if r["mincountOrRef"] < 0:                             # renvoi vers une liste partagee
             for _ in range(max(1, r["maxcount"])):
-                await self.process("reference_loot_template", -r["mincountOrRef"], out, depth + 1)
+                await self.process("reference_loot_template", -r["mincountOrRef"], out, depth + 1, needs)
         else:
             out.append((r["item"], random.randint(r["mincountOrRef"], max(r["mincountOrRef"], r["maxcount"]))))
 
@@ -125,7 +131,7 @@ class LootGenerator:
             loot.gold = random.randint(min(lo, hi), hi)
         items: list[tuple[int, int]] = []
         if t["LootId"]:
-            await self.process("creature_loot_template", t["LootId"], items)
+            await self.process("creature_loot_template", t["LootId"], items, needs=s.quests.needs_item)
         mgr = s.server.items
         await mgr.load_templates(e for e, _ in items)
         items = [(e, n) for e, n in items if e in mgr.templates][:MAX_LOOT_ITEMS]
@@ -208,6 +214,7 @@ async def handle_autostore_loot_item(s: "WorldSession", p: PacketReader):
     if it:
         await inv.push_result(it, item.count, from_npc=False)
     log.info("%s ramasse %d x %d", s.player.name, item.count, item.entry)
+    await s.quests.on_items_changed(item.entry, item.count)      # « Viande de loup coriace : 3/8 »
 
 
 async def handle_loot_release(s: "WorldSession", p: PacketReader):

@@ -100,7 +100,11 @@ async def send_menu(s: "WorldSession", guid: int, menu_id: int, top_level: bool)
     w = PacketWriter().uint64(guid).uint32(text_id).uint32(len(options))
     for i, o in enumerate(options):
         w.uint32(i).uint8(o["icon"]).uint8(o["coded"]).cstring(o["text"])
-    w.uint32(0)                                                   # quetes : plus tard
+    from .quests import quest_menu_entries
+    entries = await quest_menu_entries(s, c.entry) if top_level else []
+    w.uint32(len(entries))                                        # les quetes, sous les choix de dialogue
+    for quest, icon, level, title in entries:
+        w.uint32(quest).uint32(icon).uint32(level & 0xFFFFFFFF).cstring(title)
     await s.send(Opcode.SMSG_GOSSIP_MESSAGE, w.data())
     log.info("%s parle a %s (menu %d, texte %d, %d choix)", s.player.name,
              s.server.world.creatures.localized_names(c.entry, s.locale)[0], menu_id, text_id, len(options))
@@ -256,6 +260,7 @@ async def buy(s: "WorldSession", guid: int, entry: int, count: int):
     if it:
         await inv.push_result(it, total)
     log.info("%s achete %d x %d pour %d pc", s.player.name, total, entry, price)
+    await s.quests.on_items_changed(entry, total)
 
 
 async def handle_buy_item(s: "WorldSession", p: PacketReader):
@@ -288,6 +293,7 @@ async def handle_sell_item(s: "WorldSession", p: PacketReader):
     await s.inventory.remove(it, count)
     await s.inventory.modify_money(t["SellPrice"] * count)
     log.info("%s vend %d x %d pour %d pc", s.player.name, count, it.entry, t["SellPrice"] * count)
+    await s.quests.on_items_changed()
 
 
 # ---------------------------------------------------------------------- commande .argent

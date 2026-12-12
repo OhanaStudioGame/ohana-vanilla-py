@@ -337,3 +337,4 @@ async def handle_destroy_item(s: "WorldSession", p: PacketReader):
         await s.server.world.send_to_viewers(s, Opcode.SMSG_UPDATE_OBJECT,
                                              values_update_packet(s.player.guid, s.player.values, [field]))
     log.info("%s detruit %s x %d", s.player.name, count or "tout", entry)
+    await s.quests.on_items_changed()

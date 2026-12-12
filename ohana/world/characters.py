@@ -51,6 +51,17 @@ CREATE TABLE IF NOT EXISTS action_buttons (
     packed  INTEGER NOT NULL,                      -- action | (type << 24) : 0 sort, 64 macro, 128 objet
     PRIMARY KEY (owner, button)
 );
+
+CREATE TABLE IF NOT EXISTS quest_status (
+    owner    INTEGER NOT NULL,                     -- guid du personnage
+    quest    INTEGER NOT NULL,
+    status   INTEGER NOT NULL DEFAULT 0,           -- 0 aucun, 1 terminee (a rendre), 3 en cours
+    rewarded INTEGER NOT NULL DEFAULT 0,           -- deja rendue
+    slot     INTEGER NOT NULL DEFAULT -1,          -- place dans le journal (-1 = pas dans le journal)
+    c0 INTEGER NOT NULL DEFAULT 0, c1 INTEGER NOT NULL DEFAULT 0,      -- monstres tues par objectif
+    c2 INTEGER NOT NULL DEFAULT 0, c3 INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (owner, quest)
+);
 """
 
 # Colonnes ajoutees apres coup : la base existante est mise a jour toute seule au demarrage
@@ -115,6 +126,7 @@ class CharacterDB:
     async def delete(self, guid: int) -> None:
         await asyncio.to_thread(self._run, "DELETE FROM items WHERE owner = ?", (guid,), False)
         await asyncio.to_thread(self._run, "DELETE FROM action_buttons WHERE owner = ?", (guid,), False)
+        await asyncio.to_thread(self._run, "DELETE FROM quest_status WHERE owner = ?", (guid,), False)
         await asyncio.to_thread(self._run, "DELETE FROM characters WHERE guid = ?", (guid,), False)
 
     # ------------------------------------------------------------------ objets
@@ -178,3 +190,13 @@ class CharacterDB:
 
     async def set_actions_init_done(self, guid: int) -> None:
         await asyncio.to_thread(self._run, "UPDATE characters SET actions_init = 1 WHERE guid = ?", (guid,), False)
+
+    # ------------------------------------------------------------------ quetes
+    async def quest_states(self, owner: int) -> list[dict]:
+        return await asyncio.to_thread(self._run, "SELECT * FROM quest_status WHERE owner = ?", (owner,))
+
+    async def save_quest_state(self, owner: int, quest: int, status: int, rewarded: int, slot: int,
+                               counts: list[int]) -> None:
+        await asyncio.to_thread(self._run, "INSERT OR REPLACE INTO quest_status (owner, quest, status, rewarded,"
+                                " slot, c0, c1, c2, c3) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                (owner, quest, status, rewarded, slot, *counts), False)
