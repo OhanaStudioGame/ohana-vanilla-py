@@ -21,6 +21,7 @@ ITEM_FIELD_STACK_COUNT = OBJECT_END + 0x08
 ITEM_FIELD_DURATION = OBJECT_END + 0x09
 ITEM_FIELD_SPELL_CHARGES = OBJECT_END + 0x0A     # 5 champs
 ITEM_FIELD_FLAGS = OBJECT_END + 0x0F
+ITEM_FIELD_ENCHANTMENT = OBJECT_END + 0x10        # charte de guilde : son numero
 ITEM_FIELD_DURABILITY = OBJECT_END + 0x28
 ITEM_FIELD_MAXDURABILITY = OBJECT_END + 0x29
 ITEM_END = OBJECT_END + 0x2A
@@ -67,6 +68,8 @@ UNIT_END = OBJECT_END + 0xB6
 
 # --- Player
 PLAYER_FLAGS = UNIT_END + 0x02
+PLAYER_GUILDID = UNIT_END + 0x03
+PLAYER_GUILDRANK = UNIT_END + 0x04
 PLAYER_QUEST_LOG_1_1 = UNIT_END + 0x0A         # 20 quetes x 3 champs : id, compteurs + etat, minuteur
 PLAYER_BYTES = UNIT_END + 0x05                  # peau, visage, coiffure, couleur des cheveux
 PLAYER_BYTES_2 = UNIT_END + 0x06                # pilosite faciale, ..., etat de repos

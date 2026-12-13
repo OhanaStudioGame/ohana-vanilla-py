@@ -138,6 +138,8 @@ class ItemManager:
             v.set_uint32(F.CONTAINER_FIELD_NUM_SLOTS, t["ContainerSlots"])
         v.set_uint32(F.OBJECT_FIELD_ENTRY, entry)
         v.set_float(F.OBJECT_FIELD_SCALE_X, 1.0)
+        if entry == 5863:                                       # Charte de guilde : son numero (etape 23)
+            v.set_uint32(F.ITEM_FIELD_ENCHANTMENT, low)
         v.set_uint64(F.ITEM_FIELD_OWNER, owner_guid)
         v.set_uint64(F.ITEM_FIELD_CONTAINED, owner_guid)        # range directement sur le joueur (pas dans un sac)
         v.set_uint32(F.ITEM_FIELD_STACK_COUNT, count)

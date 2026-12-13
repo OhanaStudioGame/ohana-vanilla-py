@@ -23,6 +23,7 @@ timezone = 1
 characters_db = "data/characters.sqlite"
 dbc_path = "C:/Servers/Vanilla/dbc"   # DBC extraits du client (ceux de CMaNGOS Vanilla)
 visibility_distance = 100              # metres : au-dela, les joueurs ne se voient plus
+guild_charter_signatures = 9           # signatures pour fonder une guilde (0 = seul, pour tester)
 
 [log]
 level = "INFO"             # DEBUG pour voir chaque connexion

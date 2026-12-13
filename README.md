@@ -32,7 +32,7 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 20 | GameObjects : portes, coffres, chaises, plantes et filons, panneaux, objets de quête | ✅ |
 | 21 | Butin de groupe : jets de dés (besoin, cupidité), besoin avant cupidité, maître du butin | ✅ |
 | 22 | Échanges entre joueurs : objets, argent, double acceptation | ✅ |
-| 23 | Guildes | à venir |
+| 23 | Guildes : charte et signatures, rangs et droits, chat /guilde et /officier, liste, tabard | ✅ |
 | 24 | Raids | à venir |
 | 25 | Courrier | à venir |
 
@@ -755,3 +755,36 @@ porté), un objet équipé, un sac en place. La 7e case (« ne sera pas échang�
 de l'autre (enchantement, crochetage) : elle est affichée mais pas encore gérée.
 
 **Annulation** : bouton « Annuler », mort, déconnexion, ou plus de 11 mètres entre les deux joueurs.
+
+## Notes de cours : les guildes
+
+**Fonder une guilde : la charte.** Le maître des guildes (drapeaux PNJ *petitioner* 0x200 et *tabard designer*
+0x400) vend une Charte de guilde (objet 5863, 10 pa) avec le nom choisi (`CMSG_PETITION_BUY`). Le numéro de l'objet
+sert de numéro de charte (`petition`) ; il est aussi écrit dans `ITEM_FIELD_ENCHANTMENT`, et c'est avec lui que le
+client demande le contenu de la charte (`CMSG_PETITION_QUERY`). Pour la faire signer : clic droit sur la charte,
+puis « Demander une signature » sur un joueur ciblé (`CMSG_OFFER_PETITION` → l'autre voit la charte et signe avec
+`CMSG_PETITION_SIGN`). Avec assez de signatures, on la rend au maître des guildes (`CMSG_TURN_IN_PETITION`) :
+la guilde est créée et les signataires en deviennent membres.
+
+Sur un vrai serveur il faut 9 signatures. Ici c'est réglable dans `config.toml` :
+`guild_charter_signatures = 9` (0 pour fonder une guilde seul et tester).
+
+**Rangs et droits.** 5 à 10 rangs : 0 Maître de guilde, 1 Officier, 2 Vétéran, 3 Membre, 4 Initié. Chaque rang a
+un masque de droits (écouter/parler sur /guilde et /officier, inviter, exclure, promouvoir, rétrograder, message
+du jour, notes…), modifiable par le chef dans l'onglet « Contrôle de guilde ».
+
+**Côté joueur**, deux champs suffisent : `PLAYER_GUILDID` et `PLAYER_GUILDRANK`. Ils sont publics : un joueur qui
+en voit un autre demande le nom de sa guilde (`CMSG_GUILD_QUERY`) et affiche « <Les Ohana> » sous son nom.
+
+**Les commandes** (/ginvite, /gpromote, /gdemote, /gremove, /gquit, /gleader, /gmotd, notes, rangs…) sont chacune
+un paquet `CMSG_GUILD_*`. Le serveur répond par `SMSG_GUILD_COMMAND_RESULT` (une erreur : « Vous n'avez pas la
+permission », « X n'est pas dans votre guilde »…) ou annonce le changement à toute la guilde avec
+`SMSG_GUILD_EVENT` (promotion, arrivée, départ, nouveau chef, message du jour, connexion…).
+`SMSG_GUILD_ROSTER` remplit la fenêtre de guilde, y compris les membres hors ligne (« il y a 3 jours », d'où la
+nouvelle colonne `characters.logout_time`).
+
+**Tabard** : le dessinateur de tabards ouvre l'éditeur (`MSG_TABARDVENDOR_ACTIVATE`) ; seul le chef peut
+enregistrer un emblème (`MSG_SAVE_GUILD_EMBLEM`, 10 po).
+
+**Stockage** (SQLite) : `guild`, `guild_rank`, `guild_member`, `petition`, `petition_sign`, comme les tables du
+même nom dans la base `characters` de CMaNGOS.

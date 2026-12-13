@@ -179,6 +179,34 @@ class WorldSession:
             Opcode.CMSG_LEARN_TALENT: lambda p: talents.handle_learn_talent(self, p),
             Opcode.CMSG_FORCE_RUN_SPEED_CHANGE_ACK: lambda p: mounts.handle_speed_ack(self, p),
             Opcode.CMSG_GROUP_INVITE: lambda p: self.server.groups.handle_invite(self, p),
+            Opcode.CMSG_GUILD_QUERY: lambda p: self.server.guilds.handle_query(self, p),
+            Opcode.CMSG_GUILD_INVITE: lambda p: self.server.guilds.handle_invite(self, p),
+            Opcode.CMSG_GUILD_ACCEPT: lambda p: self.server.guilds.handle_accept(self, p),
+            Opcode.CMSG_GUILD_DECLINE: lambda p: self.server.guilds.handle_decline(self, p),
+            Opcode.CMSG_GUILD_INFO: lambda p: self.server.guilds.handle_info(self, p),
+            Opcode.CMSG_GUILD_ROSTER: lambda p: self.server.guilds.handle_roster(self, p),
+            Opcode.CMSG_GUILD_PROMOTE: lambda p: self.server.guilds.handle_promote(self, p),
+            Opcode.CMSG_GUILD_DEMOTE: lambda p: self.server.guilds.handle_demote(self, p),
+            Opcode.CMSG_GUILD_LEAVE: lambda p: self.server.guilds.handle_leave(self, p),
+            Opcode.CMSG_GUILD_REMOVE: lambda p: self.server.guilds.handle_remove(self, p),
+            Opcode.CMSG_GUILD_DISBAND: lambda p: self.server.guilds.handle_disband(self, p),
+            Opcode.CMSG_GUILD_LEADER: lambda p: self.server.guilds.handle_leader(self, p),
+            Opcode.CMSG_GUILD_MOTD: lambda p: self.server.guilds.handle_motd(self, p),
+            Opcode.CMSG_GUILD_INFO_TEXT: lambda p: self.server.guilds.handle_info_text(self, p),
+            Opcode.CMSG_GUILD_SET_PUBLIC_NOTE: lambda p: self.server.guilds.handle_note(self, p),
+            Opcode.CMSG_GUILD_SET_OFFICER_NOTE: lambda p: self.server.guilds.handle_officer_note(self, p),
+            Opcode.CMSG_GUILD_RANK: lambda p: self.server.guilds.handle_rank(self, p),
+            Opcode.CMSG_GUILD_ADD_RANK: lambda p: self.server.guilds.handle_add_rank(self, p),
+            Opcode.CMSG_GUILD_DEL_RANK: lambda p: self.server.guilds.handle_del_rank(self, p),
+            Opcode.MSG_SAVE_GUILD_EMBLEM: lambda p: self.server.guilds.handle_save_emblem(self, p),
+            Opcode.CMSG_PETITION_SHOWLIST: lambda p: self.server.guilds.handle_petition_showlist(self, p),
+            Opcode.CMSG_PETITION_BUY: lambda p: self.server.guilds.handle_petition_buy(self, p),
+            Opcode.CMSG_PETITION_SHOW_SIGNATURES: lambda p: self.server.guilds.handle_show_signatures(self, p),
+            Opcode.CMSG_PETITION_QUERY: lambda p: self.server.guilds.handle_petition_query(self, p),
+            Opcode.CMSG_OFFER_PETITION: lambda p: self.server.guilds.handle_offer_petition(self, p),
+            Opcode.CMSG_PETITION_SIGN: lambda p: self.server.guilds.handle_petition_sign(self, p),
+            Opcode.MSG_PETITION_DECLINE: lambda p: self.server.guilds.handle_petition_decline(self, p),
+            Opcode.CMSG_TURN_IN_PETITION: lambda p: self.server.guilds.handle_turn_in(self, p),
             Opcode.CMSG_INITIATE_TRADE: lambda p: trade.handle_initiate(self, p),
             Opcode.CMSG_BEGIN_TRADE: lambda p: trade.handle_begin(self, p),
             Opcode.CMSG_BUSY_TRADE: lambda p: trade.handle_busy(self, p),
@@ -271,6 +299,7 @@ class WorldSession:
                 self.server.auras.by_unit.pop(self.player.guid, None)     # les auras ne sont pas sauvegardees
                 await self.server.world.remove(self)
                 await self.server.groups.on_logout(self)
+                await self.server.guilds.on_logout(self)
             self.writer.close()
             if self.account:
                 log.info("%s s'est deconnecte", self.account)
@@ -525,6 +554,7 @@ class WorldSession:
         # 9. On rejoint le monde partage : les joueurs proches nous voient, et on les voit
         await self.server.world.add(self)
         await self.server.groups.on_login(self)                # on revient dans son groupe
+        await self.server.guilds.on_login(self)                # message du jour, « X s'est connecte »
         await chat.system_message(self, "Bienvenue sur Ohana Python ! %d joueur(s) en ligne. Tape .aide"
                                   % len(self.server.world.online()))
 
@@ -627,7 +657,7 @@ class WorldSession:
         await self.send(Opcode.SMSG_CREATURE_QUERY_RESPONSE, w.data())
 
     def log_chat(self, msg_type: int, text: str):
-        kind = {0: "dit", 1: "groupe", 5: "crie", 6: "chuchote", 8: "emote"}.get(msg_type, "?")
+        kind = {0: "dit", 1: "groupe", 3: "guilde", 4: "officier", 5: "crie", 6: "chuchote", 8: "emote"}.get(msg_type, "?")
         log.info("[%s] %s %s : %s", "chat", self.player.name, kind, text)
 
     async def handle_logout_request(self, p: PacketReader):
@@ -639,6 +669,7 @@ class WorldSession:
         self.casting = None
         await self.server.world.remove(self)
         await self.server.groups.on_logout(self)
+        await self.server.guilds.on_logout(self)
         log.info("%s quitte le monde", self.player.name)
         self.player = None
         await self.send(Opcode.SMSG_LOGOUT_COMPLETE)

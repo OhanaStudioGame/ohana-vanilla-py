@@ -52,6 +52,43 @@ CREATE TABLE IF NOT EXISTS action_buttons (
     PRIMARY KEY (owner, button)
 );
 
+CREATE TABLE IF NOT EXISTS guild (                -- etape 23
+    guildid     INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    leaderguid  INTEGER NOT NULL,
+    motd        TEXT NOT NULL DEFAULT '',
+    info        TEXT NOT NULL DEFAULT '',
+    createdate  INTEGER NOT NULL,                  -- horodatage unix
+    emblem_style INTEGER NOT NULL DEFAULT -1, emblem_color INTEGER NOT NULL DEFAULT -1,
+    border_style INTEGER NOT NULL DEFAULT -1, border_color INTEGER NOT NULL DEFAULT -1,
+    background_color INTEGER NOT NULL DEFAULT -1
+);
+CREATE TABLE IF NOT EXISTS guild_rank (
+    guildid INTEGER NOT NULL,
+    rid     INTEGER NOT NULL,                      -- 0 maitre de guilde, 1 officier... jusqu'a 9
+    rname   TEXT NOT NULL,
+    rights  INTEGER NOT NULL,
+    PRIMARY KEY (guildid, rid)
+);
+CREATE TABLE IF NOT EXISTS guild_member (
+    guildid INTEGER NOT NULL,
+    guid    INTEGER NOT NULL PRIMARY KEY,          -- un personnage n'est que dans une guilde
+    rank    INTEGER NOT NULL,
+    pnote   TEXT NOT NULL DEFAULT '',
+    offnote TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS petition (               -- chartes de guilde en cours
+    petitionguid INTEGER PRIMARY KEY,              -- numero de l'objet « Charte de guilde »
+    ownerguid    INTEGER NOT NULL,
+    name         TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS petition_sign (
+    petitionguid INTEGER NOT NULL,
+    playerguid   INTEGER NOT NULL,
+    player_account INTEGER NOT NULL,
+    PRIMARY KEY (petitionguid, playerguid)
+);
+
 CREATE TABLE IF NOT EXISTS character_spell (
     owner INTEGER NOT NULL,                        -- guid du personnage
     spell INTEGER NOT NULL,                        -- sort appris chez un maitre (en plus des sorts de depart)
@@ -77,6 +114,7 @@ MIGRATIONS = [
     ("characters", "actions_init", "INTEGER NOT NULL DEFAULT 0"),    # barre d'action de depart deja posee
     ("characters", "xp", "INTEGER NOT NULL DEFAULT 0"),              # experience dans le niveau actuel
     ("characters", "talent_reset_cost", "INTEGER NOT NULL DEFAULT 0"),  # prix du dernier oubli des talents
+    ("characters", "logout_time", "INTEGER NOT NULL DEFAULT 0"),     # pour la liste de guilde (« il y a 3 jours »)
 ]
 
 
@@ -101,6 +139,13 @@ class CharacterDB:
                 return [dict(r) for r in cur.fetchall()]
             self._conn.commit()
             return cur.lastrowid
+
+    async def query(self, sql: str, args=()) -> list[dict]:
+        """Requete libre (guildes, chartes...)."""
+        return await asyncio.to_thread(self._run, sql, args)
+
+    async def execute(self, sql: str, args=()) -> int:
+        return await asyncio.to_thread(self._run, sql, args, False)
 
     async def list_for_account(self, account: int) -> list[dict]:
         return await asyncio.to_thread(self._run, "SELECT * FROM characters WHERE account = ? ORDER BY guid", (account,))
@@ -135,6 +180,7 @@ class CharacterDB:
         await asyncio.to_thread(self._run, "DELETE FROM action_buttons WHERE owner = ?", (guid,), False)
         await asyncio.to_thread(self._run, "DELETE FROM quest_status WHERE owner = ?", (guid,), False)
         await asyncio.to_thread(self._run, "DELETE FROM character_spell WHERE owner = ?", (guid,), False)
+        await asyncio.to_thread(self._run, "DELETE FROM petition_sign WHERE playerguid = ?", (guid,), False)
         await asyncio.to_thread(self._run, "DELETE FROM characters WHERE guid = ?", (guid,), False)
 
     # ------------------------------------------------------------------ objets
