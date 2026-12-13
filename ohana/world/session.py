@@ -23,7 +23,7 @@ import unicodedata
 
 from ..auth import srp6
 from ..shared.bytebuf import PacketReader, PacketWriter
-from . import casting, chat, equipment, gossip, loot, quests, spells, trainers
+from . import casting, chat, equipment, gossip, loot, quests, spells, talents, trainers
 from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
@@ -122,6 +122,7 @@ class WorldSession:
         self.gcd_until = 0.0                        # recharge globale (1,5 s)
         self.combo_points = 0
         self.combo_target = 0
+        self.talent_reset_cost = 0                  # prix du dernier oubli des talents (en pieces de cuivre)
         self.bind = None                            # point de foyer : (carte, zone, x, y, z)
         self.looting = 0                            # guid du corps dont la fenetre de butin est ouverte
         self.vendor = None                          # (guid du PNJ, articles de la boutique ouverte)
@@ -172,6 +173,8 @@ class WorldSession:
             Opcode.CMSG_USE_ITEM: lambda p: casting.handle_use_item(self, p),
             Opcode.CMSG_TRAINER_LIST: lambda p: trainers.handle_trainer_list(self, p),
             Opcode.CMSG_TRAINER_BUY_SPELL: lambda p: trainers.handle_buy_spell(self, p),
+            Opcode.CMSG_LEARN_TALENT: lambda p: talents.handle_learn_talent(self, p),
+            Opcode.MSG_TALENT_WIPE_CONFIRM: lambda p: talents.handle_wipe_confirm(self, p),
             Opcode.CMSG_GOSSIP_SELECT_OPTION: lambda p: gossip.handle_gossip_select(self, p),
             Opcode.CMSG_NPC_TEXT_QUERY: lambda p: gossip.handle_npc_text_query(self, p),
             Opcode.CMSG_LIST_INVENTORY: lambda p: gossip.handle_list_inventory(self, p),
@@ -430,7 +433,8 @@ class WorldSession:
         values = await build_player_values(pl, gd, wdb)
         values.set_uint32(F.PLAYER_FIELD_COINAGE, c["money"])
         values.set_uint32(F.PLAYER_XP, c["xp"])
-        values.set_uint32(F.PLAYER_CHARACTER_POINTS1, max(0, pl.level - 9))
+        self.talent_reset_cost = c["talent_reset_cost"]
+        values.set_uint32(F.PLAYER_CHARACTER_POINTS1, talents.free_points(self))      # points de talent libres
         self.dead = False
         # Les competences sont des champs du joueur, pas des paquets
         self.skills = await spells.initial_skills(self, pl.race, pl.cls, pl.level)

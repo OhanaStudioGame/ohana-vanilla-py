@@ -34,8 +34,8 @@ if TYPE_CHECKING:
 log = logging.getLogger("world")
 
 DEFAULT_GOSSIP_MESSAGE = 0xFFFFFF
-GOSSIP_OPTION_GOSSIP, GOSSIP_OPTION_VENDOR, GOSSIP_OPTION_TRAINER = 1, 3, 5
-SUPPORTED_OPTIONS = {GOSSIP_OPTION_GOSSIP, GOSSIP_OPTION_VENDOR, GOSSIP_OPTION_TRAINER}
+GOSSIP_OPTION_GOSSIP, GOSSIP_OPTION_VENDOR, GOSSIP_OPTION_TRAINER, GOSSIP_OPTION_UNLEARNTALENTS = 1, 3, 5, 16
+SUPPORTED_OPTIONS = {GOSSIP_OPTION_GOSSIP, GOSSIP_OPTION_VENDOR, GOSSIP_OPTION_TRAINER, GOSSIP_OPTION_UNLEARNTALENTS}
 MAX_VENDOR_ITEMS = 255
 INVENTORY_SLOT_BAG_0 = 255
 
@@ -81,7 +81,7 @@ async def build_menu(s: "WorldSession", menu_id: int, npc_flags: int, top_level:
             continue
         if not await s.server.conditions.check(r["condition_id"], s):     # ex. « seulement pour les mages »
             continue
-        if r["option_id"] == GOSSIP_OPTION_TRAINER:
+        if r["option_id"] in (GOSSIP_OPTION_TRAINER, GOSSIP_OPTION_UNLEARNTALENTS):
             from .trainers import is_trainer_of
             if template is None or not is_trainer_of(template, s):        # un maitre mage n'entraine que les mages
                 continue
@@ -135,6 +135,10 @@ async def handle_gossip_select(s: "WorldSession", p: PacketReader):
     if option["type"] == GOSSIP_OPTION_VENDOR:
         await s.send(Opcode.SMSG_GOSSIP_COMPLETE)
         await send_vendor_list(s, guid)
+    elif option["type"] == GOSSIP_OPTION_UNLEARNTALENTS:
+        await s.send(Opcode.SMSG_GOSSIP_COMPLETE)
+        from .talents import ask_wipe
+        await ask_wipe(s, guid)
     elif option["type"] == GOSSIP_OPTION_TRAINER:
         await s.send(Opcode.SMSG_GOSSIP_COMPLETE)
         from .trainers import send_trainer_list

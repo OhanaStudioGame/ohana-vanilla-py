@@ -625,7 +625,8 @@ class CombatManager:
             await s.send(Opcode.SMSG_LEVELUP_INFO, data)
         for f in fields:
             old.set_uint32(f, new.get(f))
-        old.set_uint32(F.PLAYER_CHARACTER_POINTS1, max(0, level - 9))      # points de talent
+        from .talents import free_points
+        old.set_uint32(F.PLAYER_CHARACTER_POINTS1, free_points(s))         # points de talent libres
         fields.append(F.PLAYER_CHARACTER_POINTS1)
         # Les competences qui suivent le niveau (armes, defense) : maximum = niveau x 5
         for i, (skill_id, step, value, maximum) in enumerate(s.skills):

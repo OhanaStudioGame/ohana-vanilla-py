@@ -26,7 +26,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 14 | Sacs : 4 emplacements, ranger, déplacer, sacs spéciaux (carquois…) | ✅ |
 | 15 | Sorts : incantation, coût, recharge, dégâts, soins, auras, points de combo | ✅ |
 | 16 | Maîtres de classe : apprendre sorts et rangs, conditions des dialogues | ✅ |
-| 17 | Talents, monture, groupe… | à venir |
+| 17 | Talents : points, arbres, rangs, oubli chez le maître | ✅ |
+| 18 | Monture, groupe… | à venir |
 
 ## Installation
 
@@ -589,3 +590,26 @@ remplacés ne sont pas envoyés.
 maître dépend de ta classe, le choix « Entraînez-moi » n'apparaît que pour sa classe… On gère les types courants :
 race/classe (14), niveau (15), quête rendue/en cours/pas prise (8, 9, 22), sort connu (17), compétence (7), objet (2),
 faction (6), sexe (35), et les combinaisons ET/OU/NON (-1, -2, -3).
+
+## Notes de cours : les talents
+
+**Un talent, c'est un sort.** `Talent.dbc` décrit chaque talent : son arbre, sa ligne (0-6), sa colonne et
+jusqu'à 5 rangs — un sort par rang. Apprendre « Boule de feu améliorée » rang 2, c'est apprendre le sort 12338 et
+oublier le rang 1 (11069). Le client regarde simplement quels sorts de rang on connaît pour dessiner ses arbres.
+`TalentTab.dbc` donne les 3 arbres de chaque classe (masque de classes).
+
+**Les points libres** sont un seul champ, `PLAYER_CHARACTER_POINTS1` = (niveau − 9) − points dépensés. On ne stocke
+rien de plus : les points dépensés se recalculent à partir des sorts de talent connus (connexion, montée de niveau).
+
+**Les règles** (`CMSG_LEARN_TALENT` : talent, rang demandé) : un point libre, un talent de sa classe, le rang précédent
+déjà appris, 5 points par ligne déjà dépensés **dans le même arbre**, le talent prérequis (la flèche) au bon rang.
+Réponse : `SMSG_REMOVED_SPELL` (ancien rang, uint16) puis `SMSG_LEARNED_SPELL` (nouveau rang).
+
+**Oublier ses talents** : le maître de classe propose « I wish to unlearn my talents » (menu 4461, choix de type 16).
+Le serveur envoie `MSG_TALENT_WIPE_CONFIRM` (guid du maître, prix) et le client affiche sa fenêtre de confirmation ;
+s'il accepte, il renvoie `MSG_TALENT_WIPE_CONFIRM` (guid). Prix : 1 po, puis 5, 10, puis +5 po à chaque fois
+(50 po au plus), mémorisé dans `characters.talent_reset_cost`.
+
+**Limite** : la plupart des talents passifs modifient d'autres sorts (« −0,5 s d'incantation pour Boule de feu »…).
+Ils s'apprennent et s'affichent, mais leurs effets ne sont pas encore appliqués. Les talents actifs (Explosion
+pyrotechnique, Hémorragie…) se lancent comme les autres sorts.

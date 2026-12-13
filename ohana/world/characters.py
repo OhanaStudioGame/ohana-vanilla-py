@@ -76,6 +76,7 @@ MIGRATIONS = [
     ("characters", "money", "INTEGER NOT NULL DEFAULT 0"),           # en pieces de cuivre
     ("characters", "actions_init", "INTEGER NOT NULL DEFAULT 0"),    # barre d'action de depart deja posee
     ("characters", "xp", "INTEGER NOT NULL DEFAULT 0"),              # experience dans le niveau actuel
+    ("characters", "talent_reset_cost", "INTEGER NOT NULL DEFAULT 0"),  # prix du dernier oubli des talents
 ]
 
 
@@ -212,6 +213,14 @@ class CharacterDB:
     async def spells(self, owner: int) -> list[int]:
         rows = await asyncio.to_thread(self._run, "SELECT spell FROM character_spell WHERE owner = ?", (owner,))
         return [r["spell"] for r in rows]
+
+    async def remove_spell(self, owner: int, spell: int) -> None:
+        await asyncio.to_thread(self._run, "DELETE FROM character_spell WHERE owner = ? AND spell = ?",
+                                (owner, spell), False)
+
+    async def set_talent_reset_cost(self, guid: int, cost: int) -> None:
+        await asyncio.to_thread(self._run, "UPDATE characters SET talent_reset_cost = ? WHERE guid = ?",
+                                (cost, guid), False)
 
     async def add_spell(self, owner: int, spell: int) -> None:
         await asyncio.to_thread(self._run, "INSERT OR IGNORE INTO character_spell (owner, spell) VALUES (?, ?)",
