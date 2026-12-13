@@ -178,7 +178,8 @@ class CombatManager:
         await self.server.groups.tick(now)                 # cadres de groupe des membres eloignes
         await self.server.gameobjects.tick(now)
         await self.server.group_loot.tick(now)
-        await self.server.mail.tick(now)                   # lettres retardees qui arrivent             # jets de des termines au bout d'une minute            # portes qui se referment, coffres qui reapparaissent
+        await self.server.mail.tick(now)                   # lettres retardees qui arrivent
+        await self.server.auctions.tick(now)               # ventes terminees             # jets de des termines au bout d'une minute            # portes qui se referment, coffres qui reapparaissent
         for s in self.world.online():
             await self.player_tick(s, now, dt)
         for guid in list(self.active):

@@ -35,7 +35,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 23 | Guildes : charte et signatures, rangs et droits, chat /guilde et /officier, liste, tabard | ✅ |
 | 24 | Raids : 40 joueurs, sous-groupes, assistants, /raid et /rw, appel, marqueurs, /roll | ✅ |
 | 25 | Courrier : envoyer, recevoir, objets, argent, contre-remboursement, renvoi, copie | ✅ |
-| 26 | À choisir (hôtel des ventes, banque, instances, PvP…) | à venir |
+| 26 | Hôtel des ventes : vendre, chercher, enchérir, achat immédiat, annuler, courrier | ✅ |
+| 27 | À choisir (banque, instances, JcJ…) | à venir |
 
 ## Installation
 
@@ -847,3 +848,30 @@ l'argent revient à l'expéditeur, les autres sont effacées.
 
 **Simplification** : l'objet joint est gardé sous la forme (entrée, quantité) et recréé à l'arrivée ; une
 durabilité entamée ou des charges utilisées ne voyagent pas.
+
+## Notes de cours : l'hôtel des ventes
+
+**Les maisons** (`AuctionHouse.dbc` : id, faction, % de dépôt, % de commission) : 1 Hurlevent, 2 Alliance,
+3 Darnassus, 4 Fossoyeuse, 5 Thunder Bluff, 6 Horde, 7 Flots noirs (neutre : Baie-du-Butin, Gadgetzan,
+Long-guet). Les maisons d'une même faction partagent leurs ventes ; la maison neutre a les siennes, avec un dépôt
+et une commission plus élevés. La maison d'un commissaire-priseur se déduit de sa faction.
+
+**Les paquets** :
+- `MSG_AUCTION_HELLO` (pnj) → (pnj, maison) : la fenêtre s'ouvre ;
+- `CMSG_AUCTION_LIST_ITEMS` : la recherche (nom, niveaux, emplacement, classe, sous-classe, qualité,
+  « utilisable »), réponse par pages de 50 dans `SMSG_AUCTION_LIST_RESULT` ;
+- `CMSG_AUCTION_SELL_ITEM` (objet, mise à prix, achat immédiat, durée 2/8/24 h) : l'objet quitte les sacs et on
+  paie un dépôt = prix de vente au marchand × quantité × (durée ÷ 2 h) × % de dépôt de la maison ;
+- `CMSG_AUCTION_PLACE_BID` : enchérir (au moins 5 % de plus, arrondis), ou acheter tout de suite si le prix
+  atteint l'achat immédiat ;
+- `CMSG_AUCTION_REMOVE_ITEM` : annuler. S'il y avait une enchère, le vendeur paie la commission et
+  l'enchérisseur est remboursé ;
+- `CMSG_AUCTION_LIST_OWNER_ITEMS` / `_BIDDER_ITEMS` : les onglets « Ventes » et « Enchères ».
+
+**Le courrier fait le reste** : un enchérisseur dépassé est remboursé par une lettre « Surenchéri » ; à la vente,
+l'acheteur reçoit l'objet (« Enchère gagnée ») et le vendeur reçoit le prix + son dépôt − la commission (« Enchère
+réussie ») ; sans enchère à la fin du temps, l'objet revient au vendeur (« Enchère expirée ») et le dépôt est perdu.
+Ces lettres ont le type 2 (*MAIL_AUCTION*) : l'expéditeur est la maison, et le client compose lui-même le sujet et
+le texte à partir de « objet:0:action » et « acheteur:prix:achat immédiat:dépôt:commission ».
+
+**Stockage** : table `auction` dans la base des personnages, comme dans CMaNGOS.

@@ -35,9 +35,9 @@ log = logging.getLogger("world")
 
 DEFAULT_GOSSIP_MESSAGE = 0xFFFFFF
 GOSSIP_OPTION_GOSSIP, GOSSIP_OPTION_VENDOR, GOSSIP_OPTION_TRAINER, GOSSIP_OPTION_UNLEARNTALENTS = 1, 3, 5, 16
-GOSSIP_OPTION_PETITIONER, GOSSIP_OPTION_TABARDDESIGNER = 10, 11
+GOSSIP_OPTION_PETITIONER, GOSSIP_OPTION_TABARDDESIGNER, GOSSIP_OPTION_AUCTIONEER = 10, 11, 13
 SUPPORTED_OPTIONS = {GOSSIP_OPTION_GOSSIP, GOSSIP_OPTION_VENDOR, GOSSIP_OPTION_TRAINER, GOSSIP_OPTION_UNLEARNTALENTS,
-                     GOSSIP_OPTION_PETITIONER, GOSSIP_OPTION_TABARDDESIGNER}
+                     GOSSIP_OPTION_PETITIONER, GOSSIP_OPTION_TABARDDESIGNER, GOSSIP_OPTION_AUCTIONEER}
 MAX_VENDOR_ITEMS = 255
 INVENTORY_SLOT_BAG_0 = 255
 
@@ -144,6 +144,9 @@ async def handle_gossip_select(s: "WorldSession", p: PacketReader):
     elif option["type"] == GOSSIP_OPTION_PETITIONER:         # maitre des guildes : la charte
         await s.send(Opcode.SMSG_GOSSIP_COMPLETE)
         await s.server.guilds.send_petition_list(s, guid)
+    elif option["type"] == GOSSIP_OPTION_AUCTIONEER:         # commissaire-priseur
+        await s.send(Opcode.SMSG_GOSSIP_COMPLETE)
+        await s.server.auctions.hello(s, guid)
     elif option["type"] == GOSSIP_OPTION_TABARDDESIGNER:     # le dessinateur de tabards
         await s.send(Opcode.SMSG_GOSSIP_COMPLETE)
         await s.server.guilds.tabard_vendor(s, guid)

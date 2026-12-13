@@ -46,7 +46,8 @@ MAIL_OK, MAIL_ERR_EQUIP_ERROR, MAIL_ERR_CANNOT_SEND_TO_SELF, MAIL_ERR_NOT_ENOUGH
 MAIL_ERR_RECIPIENT_NOT_FOUND, MAIL_ERR_NOT_YOUR_TEAM, MAIL_ERR_INTERNAL_ERROR = 4, 5, 6
 MAIL_ERR_RECIPIENT_CAP_REACHED, MAIL_ERR_MAIL_ATTACHMENT_INVALID = 15, 19
 CHECK_READ, CHECK_RETURNED, CHECK_COPIED, CHECK_COD_PAYMENT, CHECK_HAS_BODY = 0x01, 0x02, 0x04, 0x08, 0x10
-MAIL_NORMAL = 0
+MAIL_NORMAL, MAIL_AUCTION = 0, 2                  # une lettre de l'hotel des ventes : l'expediteur est la maison
+STATIONERY_AUCTION = 62
 POSTAGE = 30
 DAY = 86400
 MAX_MAILS = 100
@@ -118,7 +119,7 @@ class MailManager:
 
     async def send(self, sender: int, receiver: int, subject: str, text: str = "", item: tuple = (0, 0),
                    money: int = 0, cod: int = 0, checked: int = 0, delay: int = 0, stationery: int = 41,
-                   text_id: int = 0) -> int:
+                   text_id: int = 0, message_type: int = MAIL_NORMAL) -> int:
         """MailDraft::SendMailTo : la lettre est ecrite en base ; le destinataire connecte est prevenu."""
         if text and not text_id:
             text_id = await self.db.execute("INSERT INTO item_text (text) VALUES (?)", (text,))
@@ -127,7 +128,7 @@ class MailManager:
         mail_id = await self.db.execute(
             "INSERT INTO mail (message_type, stationery, sender, receiver, subject, text_id, item_entry, item_count,"
             " money, cod, checked, deliver_time, expire_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (MAIL_NORMAL, stationery, sender, receiver, subject, text_id, item[0], item[1], money, cod,
+            (message_type, stationery, sender, receiver, subject, text_id, item[0], item[1], money, cod,
              checked | (CHECK_HAS_BODY if text_id else 0), now + delay, now + delay + expire))
         r = self.server.world.sessions.get(receiver)
         if r is not None and r.player is not None and not delay:
@@ -161,7 +162,8 @@ class MailManager:
         now = int(time.time())
         for m in await self.db.query("SELECT * FROM mail WHERE receiver = ? AND expire_time <= ?", (receiver, now)):
             await self.db.execute("DELETE FROM mail WHERE id = ?", (m["id"],))
-            if (m["item_entry"] or m["money"]) and not m["checked"] & CHECK_RETURNED and m["sender"]:
+            if (m["item_entry"] or m["money"]) and not m["checked"] & CHECK_RETURNED and m["sender"] \
+                    and m["message_type"] == MAIL_NORMAL:
                 await self.send(m["receiver"], m["sender"], m["subject"], item=(m["item_entry"], m["item_count"]),
                                 money=m["money"], checked=CHECK_RETURNED, text_id=m["text_id"])
 
@@ -223,7 +225,11 @@ class MailManager:
         await self.server.items.load_templates(m["item_entry"] for m in mails)
         w = PacketWriter().uint8(len(mails))
         for m in mails:
-            w.uint32(m["id"]).uint8(m["message_type"]).uint64(m["sender"])
+            w.uint32(m["id"]).uint8(m["message_type"])
+            if m["message_type"] == MAIL_NORMAL:
+                w.uint64(m["sender"])                      # un joueur
+            else:
+                w.uint32(m["sender"])                      # l'hotel des ventes (AuctionHouse.dbc)
             w.cstring(m["subject"]).uint32(m["text_id"]).uint32(0).uint32(m["stationery"])
             t = self.server.items.templates.get(m["item_entry"])
             dur = t["MaxDurability"] if t else 0

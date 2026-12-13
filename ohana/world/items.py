@@ -166,6 +166,12 @@ class ItemManager:
         t = self.templates.get(entry)
         return (t["displayid"], t["InventoryType"]) if t else (0, 0)
 
+    def localized_name(self, t: dict, locale: str) -> str:
+        """Le nom dans la langue du client (recherche a l'hotel des ventes)."""
+        from .creatures import LOCALE_INDEX
+        idx = LOCALE_INDEX.get(locale)
+        return (idx and t.get("name_loc%d" % idx)) or t["name"]
+
     # ------------------------------------------------------------------ CMSG_ITEM_QUERY_SINGLE
     def query_response(self, entry: int, locale_index: int | None) -> bytes:
         t = self.templates.get(entry)
