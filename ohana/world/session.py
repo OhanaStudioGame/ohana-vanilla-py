@@ -23,7 +23,7 @@ import unicodedata
 
 from ..auth import srp6
 from ..shared.bytebuf import PacketReader, PacketWriter
-from . import casting, chat, equipment, gossip, loot, quests, spells, talents, trainers
+from . import casting, chat, equipment, gossip, loot, mounts, quests, spells, talents, trainers
 from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
@@ -174,6 +174,7 @@ class WorldSession:
             Opcode.CMSG_TRAINER_LIST: lambda p: trainers.handle_trainer_list(self, p),
             Opcode.CMSG_TRAINER_BUY_SPELL: lambda p: trainers.handle_buy_spell(self, p),
             Opcode.CMSG_LEARN_TALENT: lambda p: talents.handle_learn_talent(self, p),
+            Opcode.CMSG_FORCE_RUN_SPEED_CHANGE_ACK: lambda p: mounts.handle_speed_ack(self, p),
             Opcode.MSG_TALENT_WIPE_CONFIRM: lambda p: talents.handle_wipe_confirm(self, p),
             Opcode.CMSG_GOSSIP_SELECT_OPTION: lambda p: gossip.handle_gossip_select(self, p),
             Opcode.CMSG_NPC_TEXT_QUERY: lambda p: gossip.handle_npc_text_query(self, p),
@@ -439,6 +440,7 @@ class WorldSession:
         # Les competences sont des champs du joueur, pas des paquets
         self.skills = await spells.initial_skills(self, pl.race, pl.cls, pl.level)
         self.skills += trainers.skills_from_spells(self, self.known_spells)  # ex. Epees apprises chez un maitre
+        await mounts.apply_skill_effects(self, self.known_spells)            # ex. Monte apprise chez le maitre
         spells.apply_skills(values, self.skills)
         pl.values = values
         # Les objets : chacun est un objet du jeu ; le joueur ne garde que leurs guids et
@@ -525,6 +527,7 @@ class WorldSession:
         old = (pl.x, pl.y)
         pl.x, pl.y, pl.z, pl.o = p.float(), p.float(), p.float(), p.float()
         await self.server.world.send_to_viewers(self, self.opcode, pack_guid(pl.guid) + p.data)
+        await mounts.on_movement(self)                       # entrer dans l'eau : on descend de monture
         if abs(pl.x - old[0]) + abs(pl.y - old[1]) > 0.1:   # bouger = se lever
             await self.server.auras.interrupt(pl.guid, casting.AURA_INTERRUPT_NOT_SEATED)
         # Visibilite recalculee au plus toutes les secondes, ou si on a bouge de plus de 10 metres

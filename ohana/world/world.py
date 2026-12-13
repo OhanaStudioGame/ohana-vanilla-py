@@ -118,7 +118,7 @@ class World:
         return create_object_packet(p.guid, TYPEID_PLAYER, UPDATEFLAG_ALL | UPDATEFLAG_LIVING | UPDATEFLAG_HAS_POSITION,
                                     (p.x, p.y, p.z, p.o), self.server.uptime_ms(), p.values,
                                     update_type=UPDATETYPE_CREATE_OBJECT, move_flags=p.move_flags,
-                                    exclude=PRIVATE_FIELDS)
+                                    exclude=PRIVATE_FIELDS, run_speed=p.run_speed)
 
     # ------------------------------------------------------------------ diffusion
     async def send_to_viewers(self, s: "WorldSession", opcode: int, payload: bytes, include_self=False):

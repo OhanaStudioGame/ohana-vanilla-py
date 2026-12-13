@@ -253,6 +253,9 @@ class CombatManager:
         if c is None or c.dead or c.values is None or guid not in s.visible_creatures or s.dead:
             await s.send(Opcode.SMSG_ATTACKSWING_CANT_ATTACK, b"")
             return
+        from .mounts import dismount, is_mounted
+        if is_mounted(s):                                   # on ne se bat pas a cheval
+            await dismount(s)
         s.attacking, s.swing, s.notinrange = guid, 0.0, False
         await self.world.send_to_viewers(s, Opcode.SMSG_ATTACKSTART, struct.pack("<QQ", s.player.guid, guid),
                                          include_self=True)

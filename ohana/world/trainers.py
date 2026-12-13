@@ -259,6 +259,11 @@ async def learn_spell(s: "WorldSession", spell: int, save: bool = True):
         base = F.PLAYER_SKILL_INFO_1_1 + 3 * i
         await s.server.combat.update_player(s, [base, base + 1, base + 2])
         log.info("   nouvelle competence : %s %d/%d", sp.skill_name(gd, skill[0]), skill[2], skill[3])
+    # Une competence donnee par l'effet du sort (Monte 33388 -> competence Monte 75/75)
+    from .mounts import apply_skill_effects
+    if await apply_skill_effects(s, [spell]):
+        fields = [F.PLAYER_SKILL_INFO_1_1 + k for k in range(3 * len(s.skills))]
+        await s.server.combat.update_player(s, fields)
     # Une maitrise d'arme ou d'armure ?
     new = sp.proficiencies(gd, s.known_spells)
     if new != s.proficiency:

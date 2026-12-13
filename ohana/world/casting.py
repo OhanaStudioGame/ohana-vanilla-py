@@ -57,11 +57,13 @@ S_POWER_TYPE, S_POWER_COST, S_RANGE = 31, 32, 36
 S_EFFECT, S_DIE, S_REAL_PER_LEVEL, S_BASE_POINTS = 61, 64, 73, 76
 S_TARGET_A, S_AURA, S_AMPLITUDE, S_PER_COMBO = 82, 91, 94, 112
 S_GCD_CATEGORY, S_GCD = 157, 158
+S_MISC = 106
 
 SPELL_ATTR_ON_NEXT_SWING = 0x04 | 0x400
 SPELL_ATTR_PASSIVE = 0x40
 SPELL_ATTR_EX_REQ_COMBO_POINTS = 0x00100000 | 0x00400000
 SPELL_ATTR_NO_AURA_CANCEL = 0x80000000
+SPELL_ATTR_CANT_USED_IN_COMBAT = 0x10000000
 
 # Effets
 E_SCHOOL_DAMAGE, E_DUMMY, E_TELEPORT, E_APPLY_AURA, E_HEAL = 2, 3, 5, 6, 10
@@ -87,6 +89,7 @@ SPELL_FAILED_INTERRUPTED, SPELL_FAILED_NOT_KNOWN, SPELL_FAILED_NOT_READY = 0x23,
 SPELL_FAILED_NO_COMBO_POINTS, SPELL_FAILED_NO_POWER, SPELL_FAILED_OUT_OF_RANGE = 0x46, 0x4D, 0x59
 SPELL_FAILED_SPELL_IN_PROGRESS, SPELL_FAILED_TARGETS_DEAD, SPELL_FAILED_TARGET_FRIENDLY = 0x61, 0x65, 0x6B
 SPELL_FAILED_BAD_IMPLICIT_TARGETS = 0x09
+SPELL_FAILED_AFFECTING_COMBAT = 0x00
 
 TARGET_FLAG_UNIT = 0x0002
 SPELL_CRIT_CHANCE = 0.05
@@ -262,6 +265,17 @@ async def start_cast(s: "WorldSession", sid: int, target_guid: int, item=None) -
     if s.casting:
         return SPELL_FAILED_SPELL_IN_PROGRESS
     combat = s.server.combat
+    # Monture : reutiliser une monture fait descendre ; tout autre sort aussi (on descend, puis on lance)
+    from . import mounts
+    if mounts.is_mounted(s):
+        if mounts.is_mount_spell(row):
+            await mounts.dismount(s)
+            await s.send(Opcode.SMSG_CAST_RESULT, struct.pack("<IB", sid, 0))
+            return 0
+        await mounts.dismount(s)
+    if row[S_ATTR] & SPELL_ATTR_CANT_USED_IN_COMBAT and s.player.values.get(F.UNIT_FIELD_FLAGS) & F.UNIT_FLAG_IN_COMBAT:
+        await cast_result(s, sid, SPELL_FAILED_AFFECTING_COMBAT)     # « Impossible en combat » (code 0 :
+        return 0                                                      # on l'envoie nous-memes)
     # « Attaque » : c'est l'attaque automatique
     if row[S_EFFECT] == E_ATTACK:
         await combat.handle_attack_swing(s, PacketReader(struct.pack("<Q", target_guid)))
@@ -323,9 +337,13 @@ async def handle_use_item(s: "WorldSession", p: PacketReader):
     sid = t["spellid_%d" % (index + 1)]
     if not sid or t["spelltrigger_%d" % (index + 1)] != 0:
         return
+    from .equipment import EQUIP_ERR_CANT_EQUIP_LEVEL_I, EQUIP_ERR_CANT_EQUIP_SKILL, send_error
     if t["RequiredLevel"] > s.player.level:
-        from .equipment import EQUIP_ERR_CANT_EQUIP_LEVEL_I, send_error
         await send_error(s, EQUIP_ERR_CANT_EQUIP_LEVEL_I, it, None, t["RequiredLevel"])
+        return
+    if t["RequiredSkill"] and not any(sk[0] == t["RequiredSkill"] and sk[2] >= t["RequiredSkillRank"]
+                                      for sk in s.skills):           # brides : Monte 75
+        await send_error(s, EQUIP_ERR_CANT_EQUIP_SKILL, it, None)
         return
     error = await start_cast(s, sid, target_guid, item=it)
     if error:
@@ -587,6 +605,7 @@ class Aura:
     periodic: list = field(default_factory=list)    # [type d'aura, valeur, intervalle en s, prochain tic]
     positive: bool = True
     interrupt: int = 0                    # AuraInterruptFlags : quand l'aura s'arrete d'elle-meme
+    statics: list = field(default_factory=list)     # [(type d'aura, valeur, valeur divers)] : monture, vitesse...
 
 
 class AuraManager:
@@ -617,6 +636,9 @@ class AuraManager:
             auras.append(old)
         old.expires = now + dur / 1000 if dur > 0 else None
         old.periodic = []
+        from .mounts import STATIC_AURAS, on_aura_change
+        old.statics = [(row[S_AURA + i], effect_value(row, i, s.player.level), row[S_MISC + i])
+                       for i in idx if row[S_AURA + i] in STATIC_AURAS]
         for i in idx:
             aura_type, amp = row[S_AURA + i], row[S_AMPLITUDE + i]
             if aura_type in (A_MOD_REGEN, A_MOD_POWER_REGEN) and not amp:
@@ -624,6 +646,8 @@ class AuraManager:
             if aura_type in (A_PERIODIC_DAMAGE, A_PERIODIC_HEAL, A_MOD_REGEN, A_MOD_POWER_REGEN) and amp:
                 old.periodic.append([aura_type, effect_value(row, i, s.player.level), amp / 1000, now + amp / 1000, i])
         await self.write(target, old, True, s.player.level, row)
+        if target[0] == "player" and old.statics:
+            await on_aura_change(target[1], old, True)
         if target[0] == "player" and dur > 0:
             await target[1].send(Opcode.SMSG_UPDATE_AURA_DURATION, struct.pack("<BI", old.slot, dur))
         log.info("   aura %s sur %s (%s)", name(s, sid), guid & 0xFFFFFF, "%d s" % (dur // 1000) if dur > 0 else "permanente")
@@ -657,12 +681,20 @@ class AuraManager:
             return
         entry[1].remove(aura)
         await self.write(entry[0], aura, False)
+        if entry[0][0] == "player" and aura.statics and entry[0][1].player is not None:
+            from .mounts import on_aura_change
+            await on_aura_change(entry[0][1], aura, False)
 
     async def clear(self, guid: int):
         entry = self.by_unit.pop(guid, None)
         if entry:
             for a in entry[1]:
                 await self.write(entry[0], a, False)
+            if entry[0][0] == "player" and entry[0][1].player is not None and any(a.statics for a in entry[1]):
+                from .mounts import on_aura_change
+                for a in entry[1]:
+                    if a.statics:
+                        await on_aura_change(entry[0][1], a, False)
 
     async def tick(self, now: float):
         for guid, (target, auras) in list(self.by_unit.items()):

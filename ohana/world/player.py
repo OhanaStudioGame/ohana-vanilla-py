@@ -27,6 +27,7 @@ class Player:
     char: dict = field(repr=False, default_factory=dict)
     values: UpdateValues | None = field(repr=False, default=None)
     move_flags: int = 0
+    run_speed: float = 7.0                           # course : 7 m/s, plus a cheval (etape 18)
 
     def distance_to(self, other: "Player") -> float:
         return ((self.x - other.x) ** 2 + (self.y - other.y) ** 2 + (self.z - other.z) ** 2) ** 0.5

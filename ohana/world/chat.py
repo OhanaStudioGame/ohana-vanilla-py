@@ -100,13 +100,15 @@ async def handle_command(s: "WorldSession", line: str) -> bool:
     gd = s.server.gamedata
 
     if cmd in ("aide", "help"):
-        await system_message(s, "Commandes : .aide  .gps  .qui  .argent <pieces d'or>  .competences  .niveau <n>")
+        await system_message(s, "Commandes : .aide  .gps  .qui  .argent <pieces d'or>  .competences  .niveau <n>  .objet <id> [nombre]")
     elif cmd in ("argent", "money"):
         from .gossip import command_money          # import ici pour eviter un import circulaire
         await command_money(s, parts[1:])
     elif cmd in ("niveau", "level"):
         from .combat import command_level
         await command_level(s, parts[1:])
+    elif cmd in ("objet", "additem"):
+        await command_item(s, parts[1:])
     elif cmd in ("competences", "skills"):
         from .spells import command_skills
         await command_skills(s)
@@ -123,3 +125,25 @@ async def handle_command(s: "WorldSession", line: str) -> bool:
     else:
         await system_message(s, "Commande inconnue : .%s (tape .aide)" % cmd)
     return True
+
+
+async def command_item(s: "WorldSession", args: list[str]):
+    """.objet <id> [nombre] : cree un objet dans les sacs (pour tester une bride, une arme...)."""
+    try:
+        entry, count = int(args[0]), int(args[1]) if len(args) > 1 else 1
+    except (IndexError, ValueError):
+        await system_message(s, "Usage : .objet <id> [nombre]")
+        return
+    items, inv = s.server.items, s.inventory
+    await items.load_templates([entry])
+    if entry not in items.templates:
+        await system_message(s, "Objet %d introuvable" % entry)
+        return
+    count = max(1, min(count, 1000))
+    if not inv.can_store(entry, count):
+        await system_message(s, "Pas assez de place dans les sacs")
+        return
+    it = await inv.add(entry, count)
+    if it:
+        await inv.push_result(it, count, from_npc=False)
+    await s.quests.on_items_changed(entry, count)

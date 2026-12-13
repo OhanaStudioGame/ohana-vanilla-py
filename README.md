@@ -27,7 +27,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 15 | Sorts : incantation, coût, recharge, dégâts, soins, auras, points de combo | ✅ |
 | 16 | Maîtres de classe : apprendre sorts et rangs, conditions des dialogues | ✅ |
 | 17 | Talents : points, arbres, rangs, oubli chez le maître | ✅ |
-| 18 | Monture, groupe… | à venir |
+| 18 | Montures : compétence Monte, brides, vitesse, descendre de monture | ✅ |
+| 19 | Groupes… | à venir |
 
 ## Installation
 
@@ -613,3 +614,29 @@ s'il accepte, il renvoie `MSG_TALENT_WIPE_CONFIRM` (guid). Prix : 1 po, puis 5, 
 **Limite** : la plupart des talents passifs modifient d'autres sorts (« −0,5 s d'incantation pour Boule de feu »…).
 Ils s'apprennent et s'affichent, mais leurs effets ne sont pas encore appliqués. Les talents actifs (Explosion
 pyrotechnique, Hémorragie…) se lancent comme les autres sorts.
+
+## Notes de cours : les montures
+
+**Une monture, c'est une aura.** « Cheval bai » (458) pose deux auras : la 78 *MOUNTED*, dont la valeur divers est
+une créature (284, « Riding Horse (Brown) ») dont on prend le modèle, et la 32 *MOD_INCREASE_MOUNTED_SPEED* (+60 %,
++100 % pour une monture épique). Être monté = deux champs : `UNIT_FIELD_MOUNTDISPLAYID` (le modèle du cheval) et le
+drapeau `UNIT_FLAG_MOUNT` (0x2000). Le client dessine le cheval et l'animation tout seul.
+
+**La vitesse, c'est le serveur qui la décide.** Le serveur envoie `SMSG_FORCE_RUN_SPEED_CHANGE` (guid, compteur,
+vitesse) au joueur, qui confirme avec `CMSG_FORCE_RUN_SPEED_CHANGE_ACK`, et `MSG_MOVE_SET_RUN_SPEED` aux autres.
+Course de base : 7 m/s, donc 11,2 m/s à cheval. La vitesse fait aussi partie du bloc de création : un joueur qui
+arrive en vue d'un cavalier le voit directement courir à la bonne allure.
+
+**Les auras « fixes »** (`Aura.statics`) : contrairement aux auras périodiques (dégâts, soins dans le temps), elles
+agissent quand elles arrivent et quand elles partent. L'`AuraManager` prévient `mounts.on_aura_change`, qui pose ou
+retire le modèle et recalcule la vitesse (le plus gros bonus de monture si monté, sinon le plus gros bonus de vitesse,
+puis le plus fort ralentissement).
+
+**Les règles** :
+- les brides demandent le niveau 40 et la compétence **Monte** (762) à 75 ; elle s'apprend chez le maître des
+  montures de sa race (« Monte (apprenti) », 90 po), dont le sort enseigné (33388) a l'effet 118 *SKILL* ;
+- pas de monture en combat (attribut 0x10000000 du sort) ;
+- on descend : clic droit sur le buff, en réutilisant la bride, en lançant un autre sort, en attaquant, en entrant
+  dans l'eau (interruption 0x80 de l'aura) ou en mourant.
+
+**Commande de test** : `.objet <id> [nombre]` crée un objet dans les sacs (ex. `.objet 5656`, Bride de cheval bai).

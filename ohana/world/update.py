@@ -96,14 +96,14 @@ class UpdateValues:
 
 
 def movement_block(w: PacketWriter, flags: int, x: float, y: float, z: float, o: float, time_ms: int,
-                   move_flags: int = 0):
+                   move_flags: int = 0, run_speed: float = SPEED_RUN):
     w.uint8(flags)
     if flags & UPDATEFLAG_LIVING:
         w.uint32(move_flags)                         # drapeaux de deplacement (0 = immobile)
         w.uint32(time_ms & 0xFFFFFFFF)
         w.float(x).float(y).float(z).float(o)
         w.uint32(0)                                  # temps de chute
-        for speed in (SPEED_WALK, SPEED_RUN, SPEED_RUN_BACK, SPEED_SWIM, SPEED_SWIM_BACK, SPEED_TURN):
+        for speed in (SPEED_WALK, run_speed, SPEED_RUN_BACK, SPEED_SWIM, SPEED_SWIM_BACK, SPEED_TURN):
             w.float(speed)
     elif flags & UPDATEFLAG_HAS_POSITION:
         w.float(x).float(y).float(z).float(o)
@@ -116,13 +116,13 @@ UPDATETYPE_OUT_OF_RANGE_OBJECTS = 4
 
 def create_block(guid: int, type_id: int, flags: int, pos: tuple, time_ms: int, values: UpdateValues,
                  update_type: int = UPDATETYPE_CREATE_OBJECT2, move_flags: int = 0,
-                 exclude: set[int] | None = None) -> bytes:
+                 exclude: set[int] | None = None, run_speed: float = SPEED_RUN) -> bytes:
     """Un bloc de creation d'objet (sans l'en-tete du paquet)."""
     w = PacketWriter()
     w.uint8(update_type)
     w.bytes(pack_guid(guid))
     w.uint8(type_id)
-    movement_block(w, flags, *pos, time_ms, move_flags)
+    movement_block(w, flags, *pos, time_ms, move_flags, run_speed)
     values.write(w, exclude=exclude)
     return w.data()
 
@@ -151,9 +151,10 @@ def update_packets(blocks: list[bytes], out_of_range: list[int] | None = None, m
 
 def create_object_packet(guid: int, type_id: int, flags: int, pos: tuple, time_ms: int,
                          values: UpdateValues, update_type: int = UPDATETYPE_CREATE_OBJECT2,
-                         move_flags: int = 0, exclude: set[int] | None = None) -> bytes:
+                         move_flags: int = 0, exclude: set[int] | None = None,
+                         run_speed: float = SPEED_RUN) -> bytes:
     """Un SMSG_UPDATE_OBJECT complet contenant un seul bloc de creation."""
-    block = create_block(guid, type_id, flags, pos, time_ms, values, update_type, move_flags, exclude)
+    block = create_block(guid, type_id, flags, pos, time_ms, values, update_type, move_flags, exclude, run_speed)
     return PacketWriter().uint32(1).uint8(0).bytes(block).data()
 
 
