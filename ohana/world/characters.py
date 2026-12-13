@@ -52,6 +52,12 @@ CREATE TABLE IF NOT EXISTS action_buttons (
     PRIMARY KEY (owner, button)
 );
 
+CREATE TABLE IF NOT EXISTS character_spell (
+    owner INTEGER NOT NULL,                        -- guid du personnage
+    spell INTEGER NOT NULL,                        -- sort appris chez un maitre (en plus des sorts de depart)
+    PRIMARY KEY (owner, spell)
+);
+
 CREATE TABLE IF NOT EXISTS quest_status (
     owner    INTEGER NOT NULL,                     -- guid du personnage
     quest    INTEGER NOT NULL,
@@ -127,6 +133,7 @@ class CharacterDB:
         await asyncio.to_thread(self._run, "DELETE FROM items WHERE owner = ?", (guid,), False)
         await asyncio.to_thread(self._run, "DELETE FROM action_buttons WHERE owner = ?", (guid,), False)
         await asyncio.to_thread(self._run, "DELETE FROM quest_status WHERE owner = ?", (guid,), False)
+        await asyncio.to_thread(self._run, "DELETE FROM character_spell WHERE owner = ?", (guid,), False)
         await asyncio.to_thread(self._run, "DELETE FROM characters WHERE guid = ?", (guid,), False)
 
     # ------------------------------------------------------------------ objets
@@ -200,3 +207,12 @@ class CharacterDB:
         await asyncio.to_thread(self._run, "INSERT OR REPLACE INTO quest_status (owner, quest, status, rewarded,"
                                 " slot, c0, c1, c2, c3) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                 (owner, quest, status, rewarded, slot, *counts), False)
+
+    # ------------------------------------------------------------------ sorts appris
+    async def spells(self, owner: int) -> list[int]:
+        rows = await asyncio.to_thread(self._run, "SELECT spell FROM character_spell WHERE owner = ?", (owner,))
+        return [r["spell"] for r in rows]
+
+    async def add_spell(self, owner: int, spell: int) -> None:
+        await asyncio.to_thread(self._run, "INSERT OR IGNORE INTO character_spell (owner, spell) VALUES (?, ?)",
+                                (owner, spell), False)

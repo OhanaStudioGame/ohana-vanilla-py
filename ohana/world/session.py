@@ -23,7 +23,7 @@ import unicodedata
 
 from ..auth import srp6
 from ..shared.bytebuf import PacketReader, PacketWriter
-from . import casting, chat, equipment, gossip, loot, quests, spells
+from . import casting, chat, equipment, gossip, loot, quests, spells, trainers
 from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
@@ -170,6 +170,8 @@ class WorldSession:
             Opcode.CMSG_CANCEL_CAST: lambda p: casting.handle_cancel_cast(self, p),
             Opcode.CMSG_CANCEL_AURA: lambda p: casting.handle_cancel_aura(self, p),
             Opcode.CMSG_USE_ITEM: lambda p: casting.handle_use_item(self, p),
+            Opcode.CMSG_TRAINER_LIST: lambda p: trainers.handle_trainer_list(self, p),
+            Opcode.CMSG_TRAINER_BUY_SPELL: lambda p: trainers.handle_buy_spell(self, p),
             Opcode.CMSG_GOSSIP_SELECT_OPTION: lambda p: gossip.handle_gossip_select(self, p),
             Opcode.CMSG_NPC_TEXT_QUERY: lambda p: gossip.handle_npc_text_query(self, p),
             Opcode.CMSG_LIST_INVENTORY: lambda p: gossip.handle_list_inventory(self, p),
@@ -412,10 +414,12 @@ class WorldSession:
                         PacketWriter().float(bx).float(by).float(bzz).uint32(bm).uint32(bz).data())
         await self.send(Opcode.SMSG_TUTORIAL_FLAGS, struct.pack("<8I", *([0xFFFFFFFF] * 8)))
         # 4. Sorts de depart (livre de sorts) et barre d'action (voir spells.py)
-        known_spells = await spells.initial_spells(self, pl.race, pl.cls)
-        self.known_spells = set(known_spells)
-        self.proficiency = spells.proficiencies(gd, known_spells)          # (armes, armures)
-        await spells.send_initial_spells(self, known_spells)
+        # Sorts de depart + sorts appris chez les maitres (etape 16) ; les rangs remplaces ne sont pas envoyes
+        await self.server.trainers.load()
+        learned = await self.server.chars.spells(pl.guid)
+        self.known_spells = set(await spells.initial_spells(self, pl.race, pl.cls)) | set(learned)
+        self.proficiency = spells.proficiencies(gd, self.known_spells)     # (armes, armures)
+        await spells.send_initial_spells(self, trainers.active_spells(self))
         await spells.send_action_buttons(self, c)
         # 5. Reputations (64 factions, toutes neutres pour l'instant)
         await self.send(Opcode.SMSG_INITIALIZE_FACTIONS, struct.pack("<I", 64) + bytes(64 * 5))
@@ -430,6 +434,7 @@ class WorldSession:
         self.dead = False
         # Les competences sont des champs du joueur, pas des paquets
         self.skills = await spells.initial_skills(self, pl.race, pl.cls, pl.level)
+        self.skills += trainers.skills_from_spells(self, self.known_spells)  # ex. Epees apprises chez un maitre
         spells.apply_skills(values, self.skills)
         pl.values = values
         # Les objets : chacun est un objet du jeu ; le joueur ne garde que leurs guids et

@@ -15,11 +15,13 @@ from ..shared.database import Database
 from .characters import CharacterDB
 from .casting import AuraManager
 from .combat import CombatManager
+from .conditions import ConditionManager
 from .creatures import CreatureManager
 from .gamedata import GameData
 from .items import ItemManager
 from .loot import LootGenerator
 from .quests import QuestManager
+from .trainers import TrainerData
 from .session import WorldSession
 from .world import World
 
@@ -44,6 +46,8 @@ class WorldServer:
         self.auras = AuraManager(self)
         self.loot = LootGenerator(world_db)
         self.quests = QuestManager(world_db)
+        self.conditions = ConditionManager(world_db)
+        self.trainers = TrainerData(self)
 
     def uptime_ms(self) -> int:
         """Horloge du serveur en millisecondes (utilisee dans les paquets de mouvement)."""

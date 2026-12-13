@@ -25,6 +25,7 @@ class GameData:
         self.skill_lines = DBCFile(p / "SkillLine.dbc")
         self.skill_tiers = DBCFile(p / "SkillTiers.dbc")
         self.skill_race_class = list(DBCFile(p / "SkillRaceClassInfo.dbc"))
+        self.skill_line_abilities = list(DBCFile(p / "SkillLineAbility.dbc"))   # sort <-> competence, rangs
         # Factions (etape 12) : qui est hostile a qui
         self.faction_templates = DBCFile(p / "FactionTemplate.dbc")
         # Sorts (etape 15) : portee, temps d'incantation, duree

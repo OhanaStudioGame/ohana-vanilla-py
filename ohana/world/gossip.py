@@ -15,7 +15,7 @@ LES TABLES DE CMANGOS
   npc_text / npc_text_broadcast_text + broadcast_text -> les textes, avec leurs traductions
   npc_vendor (+ npc_vendor_template)                  -> ce que vend un PNJ
 
-On ignore pour l'instant les conditions (condition_id) : seules les lignes sans condition sont gardees.
+Les conditions (condition_id) sont evaluees par conditions.py (classe, niveau, quete...).
 """
 from __future__ import annotations
 
@@ -34,8 +34,8 @@ if TYPE_CHECKING:
 log = logging.getLogger("world")
 
 DEFAULT_GOSSIP_MESSAGE = 0xFFFFFF
-GOSSIP_OPTION_GOSSIP, GOSSIP_OPTION_VENDOR = 1, 3
-SUPPORTED_OPTIONS = {GOSSIP_OPTION_GOSSIP, GOSSIP_OPTION_VENDOR}
+GOSSIP_OPTION_GOSSIP, GOSSIP_OPTION_VENDOR, GOSSIP_OPTION_TRAINER = 1, 3, 5
+SUPPORTED_OPTIONS = {GOSSIP_OPTION_GOSSIP, GOSSIP_OPTION_VENDOR, GOSSIP_OPTION_TRAINER}
 MAX_VENDOR_ITEMS = 255
 INVENTORY_SLOT_BAG_0 = 255
 
@@ -66,11 +66,11 @@ def visible_creature(s: "WorldSession", guid: int):
 
 
 # ---------------------------------------------------------------------- menus
-async def build_menu(s: "WorldSession", menu_id: int, npc_flags: int, top_level: bool):
+async def build_menu(s: "WorldSession", menu_id: int, npc_flags: int, top_level: bool, template: dict | None = None):
     db, loc = s.server.world_db, LOCALE_INDEX.get(s.locale)
     loc_cols = ", l.option_text_loc%d AS loc_text, l.box_text_loc%d AS loc_box" % (loc, loc) if loc else ""
     sql = ("SELECT o.*%s FROM gossip_menu_option o LEFT JOIN locales_gossip_menu_option l"
-           " ON l.menu_id = o.menu_id AND l.id = o.id WHERE o.menu_id = %%s AND o.condition_id = 0 ORDER BY o.id"
+           " ON l.menu_id = o.menu_id AND l.id = o.id WHERE o.menu_id = %%s ORDER BY o.id"
            % loc_cols)
     rows = await db.query(sql, (menu_id,))
     if not rows and top_level:                                    # pas de choix propres : les choix par defaut
@@ -79,13 +79,22 @@ async def build_menu(s: "WorldSession", menu_id: int, npc_flags: int, top_level:
     for r in rows:
         if r["option_id"] not in SUPPORTED_OPTIONS or not (r["npc_option_npcflag"] & npc_flags):
             continue
+        if not await s.server.conditions.check(r["condition_id"], s):     # ex. « seulement pour les mages »
+            continue
+        if r["option_id"] == GOSSIP_OPTION_TRAINER:
+            from .trainers import is_trainer_of
+            if template is None or not is_trainer_of(template, s):        # un maitre mage n'entraine que les mages
+                continue
         text = (r.get("loc_text") or r["option_text"] or "").strip()
         if not text and r.get("option_broadcast_text"):
             text = await broadcast_text(s, r["option_broadcast_text"])
         options.append({"icon": r["option_icon"], "coded": r["box_coded"], "text": text,
                         "type": r["option_id"], "action": r["action_menu_id"]})
-    texts = await db.query("SELECT text_id FROM gossip_menu WHERE entry = %s AND condition_id = 0", (menu_id,))
-    text_id = texts[-1]["text_id"] if texts else DEFAULT_GOSSIP_MESSAGE
+    # Le texte : la DERNIERE ligne de gossip_menu dont la condition est remplie (comme CMaNGOS)
+    text_id = DEFAULT_GOSSIP_MESSAGE
+    for r in await db.query("SELECT text_id, condition_id FROM gossip_menu WHERE entry = %s", (menu_id,)):
+        if await s.server.conditions.check(r["condition_id"], s):
+            text_id = r["text_id"]
     return text_id, options
 
 
@@ -94,7 +103,7 @@ async def send_menu(s: "WorldSession", guid: int, menu_id: int, top_level: bool)
     if c is None:
         return
     t = s.server.world.creatures.templates[c.entry]
-    text_id, options = await build_menu(s, menu_id, t["NpcFlags"], top_level)
+    text_id, options = await build_menu(s, menu_id, t["NpcFlags"], top_level, t)
     s.gossip = (guid, options)
     w = PacketWriter().uint64(guid).uint32(text_id).uint32(len(options))
     for i, o in enumerate(options):
@@ -126,6 +135,10 @@ async def handle_gossip_select(s: "WorldSession", p: PacketReader):
     if option["type"] == GOSSIP_OPTION_VENDOR:
         await s.send(Opcode.SMSG_GOSSIP_COMPLETE)
         await send_vendor_list(s, guid)
+    elif option["type"] == GOSSIP_OPTION_TRAINER:
+        await s.send(Opcode.SMSG_GOSSIP_COMPLETE)
+        from .trainers import send_trainer_list
+        await send_trainer_list(s, guid)
     elif option["type"] == GOSSIP_OPTION_GOSSIP and option["action"] > 0:
         await send_menu(s, guid, option["action"], top_level=False)
     else:
@@ -204,11 +217,12 @@ async def handle_npc_text_query(s: "WorldSession", p: PacketReader):
 async def vendor_items(s: "WorldSession", entry: int) -> list[dict]:
     t = s.server.world.creatures.templates[entry]
     db = s.server.world_db
-    rows = await db.query("SELECT item, maxcount FROM npc_vendor WHERE entry = %s AND condition_id = 0"
+    rows = await db.query("SELECT item, maxcount, condition_id FROM npc_vendor WHERE entry = %s"
                           " ORDER BY slot, item", (entry,))
     if t["VendorTemplateId"]:
-        rows += await db.query("SELECT item, maxcount FROM npc_vendor_template WHERE entry = %s AND condition_id = 0"
+        rows += await db.query("SELECT item, maxcount, condition_id FROM npc_vendor_template WHERE entry = %s"
                                " ORDER BY slot, item", (t["VendorTemplateId"],))
+    rows = [r for r in rows if await s.server.conditions.check(r["condition_id"], s)]
     await s.server.items.load_templates(r["item"] for r in rows)
     return [r for r in rows if r["item"] in s.server.items.templates][:MAX_VENDOR_ITEMS]
 

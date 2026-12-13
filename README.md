@@ -25,7 +25,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 13 | Quêtes : « ! » et « ? », accepter, tuer, ramasser, rendre, chaînes de quêtes | ✅ |
 | 14 | Sacs : 4 emplacements, ranger, déplacer, sacs spéciaux (carquois…) | ✅ |
 | 15 | Sorts : incantation, coût, recharge, dégâts, soins, auras, points de combo | ✅ |
-| 16 | Maîtres de classe, monture, groupe… | à venir |
+| 16 | Maîtres de classe : apprendre sorts et rangs, conditions des dialogues | ✅ |
+| 17 | Talents, monture, groupe… | à venir |
 
 ## Installation
 
@@ -113,7 +114,9 @@ ohana/
     combat.py          combat au corps à corps, poursuite, mort, expérience, niveaux
     loot.py            le butin : tirage, fenêtre de butin, ramassage
     quests.py          les quêtes : symboles, journal, objectifs, récompenses
-    casting.py         lancer des sorts : incantation, effets, auras, points de combo
+    casting.py         lancer des sorts : incantation, effets, auras, points de combo, objets à utiliser
+    trainers.py        les maîtres : liste, apprendre un sort, rangs, nouvelles compétences
+    conditions.py      les conditions de la base (classe, niveau, quête…)
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -560,3 +563,29 @@ dépense. Frappe héroïque et Attaque du raptor remplacent le **prochain coup**
 (Robustesse, Armure de givre…) s'affichent mais ne changent pas encore les chiffres ; pas de formes, de vrai
 camouflage, d'invocations, d'enchantements d'arme ; les monstres ne lancent pas de sorts ; les auras ne sont pas
 sauvegardées à la déconnexion.
+
+## Notes de cours : les maîtres de classe
+
+**Qui est maître de quoi.** Un PNJ avec le drapeau `UNIT_NPC_FLAG_TRAINER` (0x10). Sa colonne `TrainerType` dit
+lequel : 0 = classe (seulement pour la classe `TrainerClass` — un maître mage n'entraîne pas un voleur), 1 = montures
+(sa race), 2 = métiers, 3 = familiers. Ses sorts sont dans `npc_trainer` (et `npc_trainer_template`).
+
+**Le piège : le sort « professeur ».** La colonne `spell` de `npc_trainer` n'est pas le sort appris : c'est un sort
+dont l'effet 36 (*apprendre un sort*) désigne le vrai sort dans `EffectTriggerSpell`. Le client affiche le
+professeur dans la liste, et c'est lui qu'il renvoie dans `CMSG_TRAINER_BUY_SPELL`.
+
+**Vert, rouge ou gris** (`GetTrainerSpellState`) : gris = déjà connu ; rouge = niveau trop bas, rang précédent
+manquant, compétence insuffisante ; vert = on peut l'apprendre. Les rangs viennent de `SkillLineAbility.dbc`
+(colonne « rang suivant ») et de la table `spell_chain`. Un sort ne s'affiche que s'il convient à la race et à la
+classe (`SkillLineAbility` + `SkillRaceClassInfo`).
+
+**Apprendre** : `SMSG_TRAINER_BUY_SUCCEEDED`, puis `SMSG_LEARNED_SPELL` pour un nouveau sort, ou
+`SMSG_SUPERCEDED_SPELL (ancien, nouveau)` pour un nouveau rang : le client remplace l'ancien rang dans le grimoire
+**et dans les barres d'action**. Un sort peut apporter une compétence (Épées à une main → compétence Épées 1/30) et
+une maîtrise d'arme. Les sorts appris sont sauvegardés (table `character_spell`) ; à la connexion, les rangs
+remplacés ne sont pas envoyés.
+
+**Les conditions** (`conditions.py`) : beaucoup de lignes de la base ont un `condition_id` — le texte d'accueil d'un
+maître dépend de ta classe, le choix « Entraînez-moi » n'apparaît que pour sa classe… On gère les types courants :
+race/classe (14), niveau (15), quête rendue/en cours/pas prise (8, 9, 22), sort connu (17), compétence (7), objet (2),
+faction (6), sexe (35), et les combinaisons ET/OU/NON (-1, -2, -3).
