@@ -182,7 +182,8 @@ class QuestLog:
         return self.state(quest).rewarded
 
     def item_count(self, entry: int) -> int:
-        return sum(it.count for it in self.s.inventory.items.values() if it.entry == entry)
+        inv = self.s.inventory                         # comme CMaNGOS : ce qui est a la banque ne compte pas
+        return sum(it.count for it in inv.items.values() if it.entry == entry and not inv.is_bank_any(it.slot))
 
     # --------------------------------------------------------------- chargement / sauvegarde
     async def load(self, values):

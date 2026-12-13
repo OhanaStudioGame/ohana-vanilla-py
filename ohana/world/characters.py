@@ -115,6 +115,7 @@ MIGRATIONS = [
     ("characters", "xp", "INTEGER NOT NULL DEFAULT 0"),              # experience dans le niveau actuel
     ("characters", "talent_reset_cost", "INTEGER NOT NULL DEFAULT 0"),  # prix du dernier oubli des talents
     ("characters", "logout_time", "INTEGER NOT NULL DEFAULT 0"),     # pour la liste de guilde (« il y a 3 jours »)
+    ("characters", "bank_slots", "INTEGER NOT NULL DEFAULT 0"),      # emplacements de sacs de banque achetes
 ]
 
 

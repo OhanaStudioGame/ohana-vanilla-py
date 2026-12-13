@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 from ..shared.bytebuf import PacketReader
 from . import update_fields as F
 from .inventory import InvItem
+from .items import (BANK_BAG_SLOT_END, BANK_BAG_SLOT_START, is_bag_slot)
 from .items import (BACKPACK_END, BACKPACK_START, BAG_SLOT_END, BAG_SLOT_START, EQUIPMENT_END, INVTYPE_BAG,
                     ITEM_FLAG_BOUND, SLOTS_BY_INVENTORY_TYPE, position)
 from .opcodes import Opcode
@@ -64,6 +65,10 @@ EQUIP_ERR_BAG_FULL = 4
 EQUIP_ERR_NONEMPTY_BAG_OVER_OTHER_BAG = 5      # « Impossible de mettre un sac non vide dans un sac »
 EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG = 15         # mauvais type de sac (carquois, sac d'ames...)
 EQUIP_ERR_CAN_ONLY_DO_WITH_EMPTY_BAGS = 31     # « Vous ne pouvez faire cela qu'avec des sacs vides »
+EQUIP_ERR_NOT_A_BAG = 30                       # (etape 27) seul un sac va dans un emplacement de sac de banque
+EQUIP_ERR_MUST_PURCHASE_THAT_BAG_SLOT = 34     # « Vous devez acheter cet emplacement de sac »
+EQUIP_ERR_TOO_FAR_AWAY_FROM_BANK = 35
+EQUIP_ERR_BANK_FULL = 51
 
 
 async def send_error(s: "WorldSession", code: int, it: InvItem | None = None, it2: InvItem | None = None,
@@ -80,8 +85,11 @@ def template(s: "WorldSession", it: InvItem) -> dict:
 
 
 def valid_pos(s: "WorldSession", pos: int) -> bool:
-    """Equipement, emplacements de sacs, sac a dos, ou une case d'un sac equipe."""
-    return 0 <= pos < BAG_SLOT_END or s.inventory.is_storage(pos)
+    """Equipement, emplacements de sacs, sac a dos, une case d'un sac equipe ; la banque si on est au banquier."""
+    if 0 <= pos < BAG_SLOT_END or s.inventory.is_storage(pos):
+        return True
+    from .bank import at_bank
+    return s.inventory.is_bank_any(pos) and at_bank(s)
 
 
 def skill_value(s: "WorldSession", skill_id: int) -> int:
@@ -159,13 +167,18 @@ def check_place(s: "WorldSession", it: InvItem, dst: int, src: int) -> int:
         err = check_equip(s, t, dst)                      # un sac ne va que dans 19-22, une epee en main...
         if err:
             return err
+    if BANK_BAG_SLOT_START <= dst < BANK_BAG_SLOT_END:   # emplacement de sac de banque (etape 27)
+        if not is_bag:
+            return EQUIP_ERR_NOT_A_BAG
+        if dst - BANK_BAG_SLOT_START >= s.player.values.get_byte(F.PLAYER_BYTES_2, 2):
+            return EQUIP_ERR_MUST_PURCHASE_THAT_BAG_SLOT
     if dst >= 100:                                        # dans un sac
         bag_slot = dst // 100
-        if is_bag and BAG_SLOT_START <= src < BAG_SLOT_END and (src == bag_slot or inv.bag_contents(src)):
+        if is_bag and is_bag_slot(src) and (src == bag_slot or inv.bag_contents(src)):
             return EQUIP_ERR_NONEMPTY_BAG_OVER_OTHER_BAG      # un sac dans lui-meme, ou un sac plein
         if not inv.fits_bag(it.entry, bag_slot):
             return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG
-    if BAG_SLOT_START <= src < BAG_SLOT_END and is_bag and dst != src and inv.bag_contents(src):
+    if is_bag_slot(src) and is_bag and dst != src and inv.bag_contents(src):
         return EQUIP_ERR_CAN_ONLY_DO_WITH_EMPTY_BAGS      # on ne deplace pas un sac plein
     return 0
 
@@ -181,13 +194,14 @@ async def move(s: "WorldSession", src: int, dst: int):
         return
     other = inv.items.get(dst)
     if not valid_pos(s, src) or not valid_pos(s, dst):
-        await send_error(s, EQUIP_ERR_ITEMS_CANT_BE_SWAPPED, it, other)
+        far = inv.is_bank_any(src) or inv.is_bank_any(dst)           # la banque, mais plus devant le banquier
+        await send_error(s, EQUIP_ERR_TOO_FAR_AWAY_FROM_BANK if far else EQUIP_ERR_ITEMS_CANT_BE_SWAPPED, it, other)
         return
     t = template(s, it)
 
     # 1. Meme objet empilable dans les sacs : on complete la pile cible
     stack = max(1, t["stackable"])
-    if other and other.entry == it.entry and stack > 1 and inv.is_storage(src) and inv.is_storage(dst) \
+    if other and other.entry == it.entry and stack > 1 and inv.is_container_pos(src) and inv.is_container_pos(dst) \
             and other.count < stack:
         n = min(stack - other.count, it.count)
         await set_count(s, other, other.count + n)
@@ -234,7 +248,7 @@ async def move(s: "WorldSession", src: int, dst: int):
 def read_pos(s: "WorldSession", p: PacketReader) -> int:
     """(sac, case) -> position. Sac 255 = le joueur, 19-22 = un sac equipe."""
     bag, slot = p.uint8(), p.uint8()
-    if bag != INVENTORY_SLOT_BAG_0 and not (BAG_SLOT_START <= bag < BAG_SLOT_END):
+    if bag != INVENTORY_SLOT_BAG_0 and not is_bag_slot(bag):          # 19-22, ou 63-68 a la banque
         return -1
     return position(bag, slot)
 
@@ -291,7 +305,8 @@ async def handle_autostore_bag_item(s: "WorldSession", p: PacketReader):
     if dst_bag == INVENTORY_SLOT_BAG_0:
         free = [x for x in range(BACKPACK_START, BACKPACK_END) if x not in inv.items]
     elif inv.bag(dst_bag) and dst_bag != src:
-        free = [x for x in inv.free_slots(it.entry) if x // 100 == dst_bag]
+        positions = inv.bank_positions(it.entry) if dst_bag >= BANK_BAG_SLOT_START else inv.free_slots(it.entry)
+        free = [x for x in positions if x // 100 == dst_bag and x not in inv.items]
     else:
         await send_error(s, EQUIP_ERR_ITEMS_CANT_BE_SWAPPED, it)
         return
@@ -313,7 +328,8 @@ async def handle_split_item(s: "WorldSession", p: PacketReader):
     if it is None:
         await send_error(s, EQUIP_ERR_ITEM_NOT_FOUND)
         return
-    if dst < 0 or not inv.is_storage(dst) or src == dst or (dst >= 100 and not inv.fits_bag(it.entry, dst // 100)):
+    if dst < 0 or not valid_pos(s, dst) or not inv.is_container_pos(dst) or src == dst \
+            or (dst >= 100 and not inv.fits_bag(it.entry, dst // 100)):
         await send_error(s, EQUIP_ERR_COULDNT_SPLIT_ITEMS, it)
         return
     if count == 0 or count >= it.count:

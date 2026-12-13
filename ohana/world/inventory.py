@@ -20,7 +20,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from . import update_fields as F
-from .items import (BACKPACK_END, BACKPACK_START, BAG_SLOT_END, BAG_SLOT_START, EQUIPMENT_END, INVTYPE_BAG,
+from .items import (BACKPACK_END, BACKPACK_START, BAG_SLOT_END, BAG_SLOT_START, BANK_BAG_SLOT_END,
+                    BANK_BAG_SLOT_START, BANK_SLOT_END, BANK_SLOT_START, EQUIPMENT_END, INVTYPE_BAG,
                     bag_and_slot, item_guid)
 from .opcodes import Opcode
 from .update import UPDATEFLAG_ALL, UpdateValues, create_block, update_packets, values_update_packet
@@ -98,11 +99,36 @@ class Inventory:
                 out += [bag_slot * 100 + i for i in range(self.bag_size(bag_slot))]
         return out
 
+    def bank_positions(self, entry: int | None = None) -> list[int]:
+        """Les cases de la banque : les 24 cases, puis chaque sac de banque (etape 27)."""
+        out = list(range(BANK_SLOT_START, BANK_SLOT_END))
+        for bag_slot in range(BANK_BAG_SLOT_START, BANK_BAG_SLOT_END):
+            if self.bag(bag_slot) and (entry is None or self.fits_bag(entry, bag_slot)):
+                out += [bag_slot * 100 + i for i in range(self.bag_size(bag_slot))]
+        return out
+
+    def is_bank(self, pos: int) -> bool:
+        """Une case de rangement de la banque (pas les emplacements de sacs 63-68 eux-memes)."""
+        if BANK_SLOT_START <= pos < BANK_SLOT_END:
+            return True
+        bag_slot, idx = bag_and_slot(pos)
+        return pos >= 100 and BANK_BAG_SLOT_START <= bag_slot < BANK_BAG_SLOT_END \
+            and self.bag(bag_slot) is not None and idx < self.bag_size(bag_slot)
+
+    def is_bank_any(self, pos: int) -> bool:
+        """Tout ce qui est a la banque : cases, emplacements de sacs de banque, contenu de ces sacs."""
+        return self.is_bank(pos) or BANK_BAG_SLOT_START <= pos < BANK_BAG_SLOT_END
+
+    def is_container_pos(self, pos: int) -> bool:
+        """Une case ou l'on range (sacs ou banque) : la ou les piles peuvent se completer."""
+        return self.is_storage(pos) or self.is_bank(pos)
+
     def is_storage(self, pos: int) -> bool:
         if BACKPACK_START <= pos < BACKPACK_END:
             return True
         bag_slot, idx = bag_and_slot(pos)
-        return pos >= 100 and self.bag(bag_slot) is not None and idx < self.bag_size(bag_slot)
+        return pos >= 100 and BAG_SLOT_START <= bag_slot < BAG_SLOT_END and self.bag(bag_slot) is not None \
+            and idx < self.bag_size(bag_slot)
 
     # ------------------------------------------------------------------ relier un objet a une case
     def link(self, pos: int, it: InvItem | None, changes: dict):

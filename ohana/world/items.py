@@ -29,12 +29,15 @@ log = logging.getLogger("world")
 BACKPACK_START, BACKPACK_END = 23, 39
 EQUIPMENT_END = 19
 BAG_SLOT_START, BAG_SLOT_END = 19, 23          # les 4 emplacements de sacs
+BANK_SLOT_START, BANK_SLOT_END = 39, 63        # les 24 cases de la banque (etape 27)
+BANK_BAG_SLOT_START, BANK_BAG_SLOT_END = 63, 69  # les 6 emplacements de sacs de banque (a acheter)
 INVENTORY_SLOT_BAG_0 = 255                     # « le sac » du joueur lui-meme (equipement + sac a dos)
 INVTYPE_BAG = 18
 
 
 # Une POSITION dit ou est un objet, avec un seul entier (c'est aussi la colonne `slot` de la base) :
 #   0-38      directement sur le joueur (equipement, sacs equipes, sac a dos)
+#   39-68     la banque : 24 cases (39-62) et 6 emplacements de sacs de banque (63-68)
 #   1900-2235 dans un sac : emplacement du sac x 100 + case (ex. 2003 = 4e case du sac en 20)
 def position(bag: int, slot: int) -> int:
     return slot if bag == INVENTORY_SLOT_BAG_0 else bag * 100 + slot
@@ -42,6 +45,11 @@ def position(bag: int, slot: int) -> int:
 
 def bag_and_slot(pos: int) -> tuple[int, int]:
     return (INVENTORY_SLOT_BAG_0, pos) if pos < 100 else (pos // 100, pos % 100)
+
+
+def is_bag_slot(slot: int) -> bool:
+    """Un emplacement qui peut contenir un sac : 19-22 sur le joueur, 63-68 a la banque."""
+    return BAG_SLOT_START <= slot < BAG_SLOT_END or BANK_BAG_SLOT_START <= slot < BANK_BAG_SLOT_END
 
 # InventoryType (item_template) -> emplacements d'equipement possibles, dans l'ordre de preference
 SLOTS_BY_INVENTORY_TYPE = {

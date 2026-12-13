@@ -37,7 +37,7 @@ class Player:
 PRIVATE_FIELDS = {F.UNIT_FIELD_STAT0 + i for i in range(5)} | {
     F.UNIT_FIELD_BASE_HEALTH, F.UNIT_FIELD_BASE_MANA, F.PLAYER_XP, F.PLAYER_NEXT_LEVEL_XP,
     F.PLAYER_FIELD_COINAGE, F.PLAYER_FIELD_WATCHED_FACTION_INDEX, F.PLAYER_AMMO_ID} | {
-    F.PLAYER_FIELD_INV_SLOT_HEAD + i for i in range(2 * 39)}     # les guids de tes objets : prives
+    F.PLAYER_FIELD_INV_SLOT_HEAD + i for i in range(2 * 69)}     # les guids de tes objets (et de ta banque) : prives
 
 
 def health_from_stamina(sta: int) -> int:
@@ -107,7 +107,7 @@ async def build_player_values(p: Player, gd, world_db) -> UpdateValues:
 
     # --- joueur
     v.set_bytes(F.PLAYER_BYTES, c["skin"], c["face"], c["hair_style"], c["hair_color"])
-    v.set_bytes(F.PLAYER_BYTES_2, c["facial_hair"], 0, 0, F.REST_STATE_NORMAL)
+    v.set_bytes(F.PLAYER_BYTES_2, c["facial_hair"], 0, c.get("bank_slots", 0), F.REST_STATE_NORMAL)   # 3e octet : sacs de banque achetes
     v.set_bytes(F.PLAYER_BYTES_3, p.gender)
     v.set_uint32(F.PLAYER_NEXT_LEVEL_XP, xp["xp_for_next_level"] if xp else 400)
     v.set_uint32(F.PLAYER_FIELD_WATCHED_FACTION_INDEX, 0xFFFFFFFF)

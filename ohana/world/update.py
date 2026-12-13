@@ -70,6 +70,9 @@ class UpdateValues:
     def get(self, index: int) -> int:
         return self.values.get(index, 0)
 
+    def get_byte(self, index: int, byte_pos: int) -> int:
+        return (self.get(index) >> (8 * byte_pos)) & 0xFF
+
     def get_float(self, index: int) -> float:
         return struct.unpack("<f", struct.pack("<I", self.get(index)))[0]
 

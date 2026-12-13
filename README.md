@@ -36,7 +36,10 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 24 | Raids : 40 joueurs, sous-groupes, assistants, /raid et /rw, appel, marqueurs, /roll | ✅ |
 | 25 | Courrier : envoyer, recevoir, objets, argent, contre-remboursement, renvoi, copie | ✅ |
 | 26 | Hôtel des ventes : vendre, chercher, enchérir, achat immédiat, annuler, courrier | ✅ |
-| 27 | À choisir (banque, instances, JcJ…) | à venir |
+| 27 | Banque : 24 cases, sacs de banque à acheter, rangement automatique | ✅ |
+| 28 | Instances de donjons | à venir |
+| 29 | JcJ : duels | à venir |
+| 30 | JcJ : champs de bataille | à venir |
 
 ## Installation
 
@@ -875,3 +878,24 @@ Ces lettres ont le type 2 (*MAIL_AUCTION*) : l'expéditeur est la maison, et le 
 le texte à partir de « objet:0:action » et « acheteur:prix:achat immédiat:dépôt:commission ».
 
 **Stockage** : table `auction` dans la base des personnages, comme dans CMaNGOS.
+
+## Notes de cours : la banque
+
+**La banque, ce sont juste d'autres cases du joueur**, à la suite du sac à dos : 39-62 pour les 24 cases,
+63-68 pour les 6 emplacements de sacs de banque, et 6300+ pour le contenu d'un sac de banque (emplacement × 100
++ case, exactement comme les sacs équipés). Les champs se suivent : `PLAYER_FIELD_INV_SLOT_HEAD + 2 × position`
+marche de 0 à 68. Le client reçoit tous les objets de la banque dès la connexion ; il ne les affiche que quand
+la fenêtre est ouverte.
+
+**Les paquets** :
+- `CMSG_BANKER_ACTIVATE` (pnj) → `SMSG_SHOW_BANK` (pnj), ou le choix « banque » du dialogue (type 9) ;
+- déplacer : les mêmes paquets que l'inventaire (`CMSG_SWAP_ITEM`, `CMSG_SWAP_INV_ITEM`, `CMSG_SPLIT_ITEM`…)
+  avec les positions de la banque. Le serveur vérifie qu'on est toujours devant le banquier, sinon « Vous êtes
+  trop loin de la banque » ;
+- `CMSG_AUTOBANK_ITEM` (clic droit sur un objet des sacs) et `CMSG_AUTOSTORE_BANK_ITEM` (clic droit sur un objet
+  de la banque) : d'abord sur les piles existantes, puis dans la première case libre ;
+- `CMSG_BUY_BANK_SLOT` : acheter un emplacement de sac de banque (`BankBagSlotPrices.dbc` : 10 pa, 1 po, 10 po,
+  25 po, 50 po, 100 po). Le nombre acheté est le 3e octet de `PLAYER_BYTES_2` (colonne `characters.bank_slots`) ;
+  `SMSG_BUY_BANK_SLOT_RESULT` n'est envoyé qu'en cas d'échec.
+
+Comme dans CMaNGOS, ce qui est à la banque ne compte pas pour les quêtes et ne reçoit jamais le butin.

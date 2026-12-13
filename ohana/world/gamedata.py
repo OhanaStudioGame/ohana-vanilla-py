@@ -30,6 +30,8 @@ class GameData:
         # Talents (etape 17)
         self.talents = DBCFile(p / "Talent.dbc")
         self.talent_tabs = DBCFile(p / "TalentTab.dbc")
+        # Prix des emplacements de sacs de banque (etape 27)
+        self.bank_slot_prices = {r[0]: r[1] for r in DBCFile(p / "BankBagSlotPrices.dbc")}
         # Factions (etape 12) : qui est hostile a qui
         self.faction_templates = DBCFile(p / "FactionTemplate.dbc")
         # Sorts (etape 15) : portee, temps d'incantation, duree

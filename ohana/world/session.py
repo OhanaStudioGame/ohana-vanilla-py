@@ -23,7 +23,7 @@ import unicodedata
 
 from ..auth import srp6
 from ..shared.bytebuf import PacketReader, PacketWriter
-from . import casting, chat, equipment, gossip, loot, mounts, quests, spells, talents, trade, trainers
+from . import bank, casting, chat, equipment, gossip, loot, mounts, quests, spells, talents, trade, trainers
 from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
@@ -179,6 +179,10 @@ class WorldSession:
             Opcode.CMSG_LEARN_TALENT: lambda p: talents.handle_learn_talent(self, p),
             Opcode.CMSG_FORCE_RUN_SPEED_CHANGE_ACK: lambda p: mounts.handle_speed_ack(self, p),
             Opcode.CMSG_GROUP_INVITE: lambda p: self.server.groups.handle_invite(self, p),
+            Opcode.CMSG_BANKER_ACTIVATE: lambda p: bank.handle_banker_activate(self, p),
+            Opcode.CMSG_BUY_BANK_SLOT: lambda p: bank.handle_buy_bank_slot(self, p),
+            Opcode.CMSG_AUTOBANK_ITEM: lambda p: bank.handle_autobank_item(self, p),
+            Opcode.CMSG_AUTOSTORE_BANK_ITEM: lambda p: bank.handle_autostore_bank_item(self, p),
             Opcode.MSG_AUCTION_HELLO: lambda p: self.server.auctions.handle_hello(self, p),
             Opcode.CMSG_AUCTION_LIST_ITEMS: lambda p: self.server.auctions.handle_list_items(self, p),
             Opcode.CMSG_AUCTION_LIST_OWNER_ITEMS: lambda p: self.server.auctions.handle_list_owner(self, p),
@@ -542,7 +546,7 @@ class WorldSession:
                                                        mgr.build_values(it["guid"], it["entry"], it["count"], guid))
         # Un objet dans un sac qui n'existe plus (ou trop petit) revient dans une case libre
         for pos, inv_item in sorted(self.inventory.items.items()):
-            if pos >= 100 and not self.inventory.is_storage(pos):
+            if pos >= 100 and not self.inventory.is_container_pos(pos):
                 free = [p for p in self.inventory.free_slots(inv_item.entry) if p < 100]
                 if free:
                     del self.inventory.items[pos]
@@ -551,7 +555,7 @@ class WorldSession:
                     await self.server.chars.move_items([(inv_item.low, free[0])])
         links = {}
         for pos, inv_item in sorted(self.inventory.items.items()):
-            if pos >= 100 and not self.inventory.is_storage(pos):
+            if pos >= 100 and not self.inventory.is_container_pos(pos):
                 continue
             self.inventory.link(pos, inv_item, links)        # case du joueur ou du sac + ITEM_FIELD_CONTAINED
             if pos >= EQUIPMENT_END and mgr.templates[inv_item.entry]["InventoryType"] == INVTYPE_AMMO:
