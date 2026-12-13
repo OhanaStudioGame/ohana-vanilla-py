@@ -29,7 +29,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 17 | Talents : points, arbres, rangs, oubli chez le maître | ✅ |
 | 18 | Montures : compétence Monte, brides, vitesse, descendre de monture | ✅ |
 | 19 | Groupes : invitations, liste, chef, cadres de groupe, chat, XP partagée, butin | ✅ |
-| 20 | À choisir (raids, échanges, guildes, donjons…) | à venir |
+| 20 | GameObjects : portes, coffres, chaises, plantes et filons, panneaux, objets de quête | ✅ |
+| 21 | À choisir (jets de dés, échanges, guildes, raids…) | à venir |
 
 ## Installation
 
@@ -674,3 +675,32 @@ dés : ils s'affichent mais se comportent pour l'instant comme « chacun pour so
 
 **Simplification** : les groupes vivent en mémoire. On retrouve son groupe après une déconnexion, mais pas après un
 redémarrage du serveur (CMaNGOS les enregistre dans `groups` / `group_member`).
+
+## Notes de cours : les GameObjects
+
+**Ce qui les décrit.** `gameobject_template` (type, modèle, nom, taille et 24 valeurs `data0`-`data23` dont le sens
+dépend du type), `gameobject` (les apparitions : position, orientation et quaternion de rotation, délai de
+réapparition), `gameobject_addon` (état de départ), `locales_gameobject` (noms traduits).
+
+**Côté client**, c'est comme une créature : un bloc de création (type 5, drapeaux `UPDATEFLAG_ALL | HAS_POSITION`)
+puis les champs `GAMEOBJECT_*` (modèle, état, rotation, type…). Le nom et les 24 valeurs arrivent avec
+`CMSG_GAMEOBJECT_QUERY`. Guid : `0xF110 << 48 | entrée << 24 | numéro d'apparition`. Ils sont rangés dans la même
+grille que les créatures et apparaissent/disparaissent avec la visibilité.
+
+**S'en servir** (`CMSG_GAMEOBJ_USE`, comme `GameObject::Use`) :
+- porte, levier : l'état bascule (0 ouvert, 1 fermé) et revient tout seul après le délai du modèle ;
+- chaise, banc : on est placé sur la place la plus proche, assis à la bonne hauteur ;
+- panneau, livre : `SMSG_GAMEOBJECT_PAGETEXT`, puis le client lit les pages (`CMSG_PAGE_TEXT_QUERY`) ;
+- donneur de quêtes (avis de recherche…) : la liste des quêtes, comme un PNJ (`gameobject_questrelation`) ;
+- « goober » : objet à usage unique, peut compter pour une quête (objectif `ReqCreatureOrGOId` négatif).
+
+**Les serrures.** Un objet avec serrure (`Lock.dbc`) ne passe pas par `CMSG_GAMEOBJ_USE` : le client lance lui-même
+un sort à effet 33 *OPEN_LOCK* sur l'objet (« Ouverture », « Cueillette », « Minage »…, cible `TARGET_FLAG_OBJECT`
+0x800). À la fin de l'incantation, le serveur vérifie la compétence requise (herboristerie, minage, crochetage),
+tire le butin dans `gameobject_loot_template` et ouvre la fenêtre de butin. Cueillir ou miner fait monter la
+compétence. Un coffre vidé disparaît et réapparaît après son délai.
+
+**Les objets de quête** (Récolte de Milly…) ne scintillent et ne s'ouvrent que pour qui a besoin de leur contenu :
+`GAMEOBJECT_DYN_FLAGS = 1`, calculé pour chaque joueur et recalculé quand ses quêtes ou son sac changent.
+
+**Pas encore** : pièges (type 6), boîtes aux lettres, pêche, transports (bateaux, zeppelins), scripts liés aux objets.

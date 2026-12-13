@@ -49,6 +49,7 @@ class World:
                 await other.send(Opcode.SMSG_DESTROY_OBJECT, struct.pack("<Q", s.player.guid))
         s.visible.clear()
         s.visible_creatures.clear()
+        s.visible_gos.clear()
 
     def online(self) -> list["WorldSession"]:
         return list(self.sessions.values())
@@ -64,6 +65,7 @@ class World:
     async def update_visibility(self, s: "WorldSession"):
         """A appeler quand un joueur arrive ou se deplace."""
         await self.update_creature_visibility(s)
+        await self.server.gameobjects.update_visibility(s)       # portes, coffres, chaises... (etape 20)
         for other in self.online():
             if other is s:
                 continue

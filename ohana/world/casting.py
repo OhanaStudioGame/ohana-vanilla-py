@@ -69,6 +69,7 @@ SPELL_ATTR_CANT_USED_IN_COMBAT = 0x10000000
 E_SCHOOL_DAMAGE, E_DUMMY, E_TELEPORT, E_APPLY_AURA, E_HEAL = 2, 3, 5, 6, 10
 E_WEAPON_DAMAGE_NOSCHOOL, E_WEAPON_PERCENT, E_WEAPON_DAMAGE = 17, 31, 58
 E_SCRIPT, E_ATTACK, E_ADD_COMBO, E_NORMALIZED_WEAPON = 77, 78, 80, 121
+E_OPEN_LOCK = 33
 WEAPON_EFFECTS = (E_WEAPON_DAMAGE_NOSCHOOL, E_WEAPON_PERCENT, E_WEAPON_DAMAGE, E_NORMALIZED_WEAPON)
 # Auras periodiques
 A_PERIODIC_DAMAGE, A_PERIODIC_HEAL = 3, 8
@@ -92,6 +93,7 @@ SPELL_FAILED_BAD_IMPLICIT_TARGETS = 0x09
 SPELL_FAILED_AFFECTING_COMBAT = 0x00
 
 TARGET_FLAG_UNIT = 0x0002
+TARGET_FLAG_OBJECT, TARGET_FLAG_LOCKED = 0x0800, 0x4000
 SPELL_CRIT_CHANCE = 0.05
 MAX_COMBO_POINTS = 5
 NORMALIZED_SPEED = {15: 1.7}               # dagues ; armes a 2 mains 3,3 ; autres 2,4
@@ -163,6 +165,8 @@ def is_hostile_spell(row) -> bool:
 
 
 def targets_block(target_guid: int) -> bytes:
+    if target_guid and (target_guid >> 48) == 0xF110:              # un gameobject (coffre, plante...)
+        return struct.pack("<H", TARGET_FLAG_OBJECT) + pack_guid(target_guid)
     if target_guid:
         return struct.pack("<H", TARGET_FLAG_UNIT) + pack_guid(target_guid)
     return struct.pack("<H", 0)
@@ -185,6 +189,8 @@ def unit_values(target: tuple):
 
 def unit_alive(target: tuple) -> bool:
     kind, obj = target
+    if kind == "gameobject":
+        return obj.spawned
     return (not obj.dead) if kind == "creature" else (not obj.dead and obj.player is not None)
 
 
@@ -214,10 +220,12 @@ async def update_unit(s: "WorldSession", target: tuple, fields: list[int]):
 async def handle_cast_spell(s: "WorldSession", p: PacketReader):
     sid = p.uint32()
     mask = p.uint16() if p.remaining() >= 2 else 0
-    target_guid = 0
+    target_guid = go_guid = 0
     if mask & (TARGET_FLAG_UNIT | 0x80 | 0x10000):
         target_guid = p.packed_guid()
-    error = await start_cast(s, sid, target_guid)
+    if mask & (TARGET_FLAG_OBJECT | TARGET_FLAG_LOCKED):          # « Ouverture », « Cueillette » sur un objet
+        go_guid = p.packed_guid()
+    error = await start_cast(s, sid, target_guid, go_guid=go_guid)
     if error:
         await cast_result(s, sid, error)
         log.info("%s : %s refuse (raison 0x%02X)", s.player.name, name(s, sid), error)
@@ -247,6 +255,8 @@ def in_range(s: "WorldSession", row, target: tuple) -> bool:
     if target == ("player", s):
         return True
     pl = s.player
+    if target[0] == "gameobject":
+        return distance(pl.x, pl.y, pl.z, *unit_pos(target)) <= max(max_range(s, row), 5.0) + 2.0
     dist = distance(pl.x, pl.y, pl.z, *unit_pos(target))
     rng = max_range(s, row)
     if rng <= 5.0:                                          # sorts de melee : portee de melee
@@ -254,7 +264,7 @@ def in_range(s: "WorldSession", row, target: tuple) -> bool:
     return dist <= rng + 2.0
 
 
-async def start_cast(s: "WorldSession", sid: int, target_guid: int, item=None) -> int:
+async def start_cast(s: "WorldSession", sid: int, target_guid: int, item=None, go_guid: int = 0) -> int:
     row = spell_row(s, sid)
     if row is None or (item is None and sid not in s.known_spells):     # un objet lance son propre sort
         return SPELL_FAILED_NOT_KNOWN
@@ -285,7 +295,18 @@ async def start_cast(s: "WorldSession", sid: int, target_guid: int, item=None) -
         return SPELL_FAILED_NOT_READY
     if row[S_GCD] and s.gcd_until > now:
         return SPELL_FAILED_NOT_READY
-    target, error = resolve_target(s, row, target_guid)
+    if go_guid:                                             # sort lance sur un gameobject (serrure)
+        go = s.server.gameobjects.usable(s, go_guid)
+        if go is None:
+            return SPELL_FAILED_BAD_TARGETS
+        target, error = ("gameobject", go), 0
+        for i in range(3):
+            if row[S_EFFECT + i] == E_OPEN_LOCK:
+                if go.loot is not None and go.looter not in (0, s.player.guid):
+                    return 0x15                             # SPELL_FAILED_CHEST_IN_USE
+                error = s.server.gameobjects.check_lock(s, go, row[S_MISC + i])
+    else:
+        target, error = resolve_target(s, row, target_guid)
     if error:
         return error
     if not unit_alive(target):
@@ -313,7 +334,7 @@ async def start_cast(s: "WorldSession", sid: int, target_guid: int, item=None) -
         # La barre d'incantation : SMSG_SPELL_START a tous ceux qui nous voient
         pl = s.player
         data = pack_guid(item.guid if item else pl.guid) + pack_guid(pl.guid) + struct.pack("<IHI", sid, 0x02, ct)
-        data += targets_block(unit_guid(target) if target[0] == "creature" or target[1] is not s else 0)
+        data += targets_block(unit_guid(target) if target[0] != "player" or target[1] is not s else 0)
         await s.server.world.send_to_viewers(s, Opcode.SMSG_SPELL_START, data, include_self=True)
         s.casting = Cast(sid, target, now + ct / 1000, (pl.x, pl.y, pl.z), item)
         log.info("%s incante %s (%.1f s)", pl.name, name(s, sid), ct / 1000)
@@ -479,6 +500,8 @@ async def apply_effects(s: "WorldSession", sid: int, row, target: tuple, weapon_
                 weapon_bonus += value
         elif effect == E_TELEPORT:
             await teleport_home(s)
+        elif effect == E_OPEN_LOCK and tgt[0] == "gameobject":
+            await s.server.gameobjects.open(s, tgt[1], row[S_MISC + i])
         elif effect == E_ADD_COMBO and tgt[0] == "creature":
             combo_gain = max(1, value)                      # donne apres le coup, s'il touche
         elif effect not in (E_DUMMY, E_SCRIPT):

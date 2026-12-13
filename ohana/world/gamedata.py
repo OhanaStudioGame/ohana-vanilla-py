@@ -15,6 +15,7 @@ log = logging.getLogger("world")
 class GameData:
     def __init__(self, dbc_path: str):
         p = Path(dbc_path)
+        self.path = p
         self.races = DBCFile(p / "ChrRaces.dbc")
         self.classes = DBCFile(p / "ChrClasses.dbc")
         self.display_info = DBCFile(p / "CreatureDisplayInfo.dbc")

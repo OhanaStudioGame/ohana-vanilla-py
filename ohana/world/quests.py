@@ -27,7 +27,7 @@ LE PARCOURS D'UNE QUETE
   CMSG_QUESTGIVER_CHOOSE_REWARD -> SMSG_QUESTGIVER_QUEST_COMPLETE  experience, argent, objets
   CMSG_QUESTLOG_REMOVE_QUEST    -> abandonner
 
-Simplifications : pas de quetes donnees par des objets ou des panneaux (gameobjects), pas d'exploration,
+Simplifications : (depuis l'etape 20, les gameobjects donnent et terminent des quetes) pas d'exploration,
 pas de reputation, pas de quetes a duree limitee ni de partage en groupe, pas de sorts en recompense.
 """
 from __future__ import annotations
@@ -97,6 +97,11 @@ class QuestManager:
             for r in await self.db.query("SELECT id, quest FROM %s" % table):
                 if r["quest"] in self.templates:
                     target.setdefault(r["id"], []).append(r["quest"])
+        # Les gameobjects (avis de recherche, livres...) : cle NEGATIVE, comme ReqCreatureOrGOId
+        for table, target in (("gameobject_questrelation", self.starters), ("gameobject_involvedrelation", self.enders)):
+            for r in await self.db.query("SELECT id, quest FROM %s" % table):
+                if r["quest"] in self.templates:
+                    target.setdefault(-r["id"], []).append(r["quest"])
         # Prerequis, comme ObjectMgr::LoadQuests : PrevQuestId, et les quetes qui nous designent comme NextQuestId
         for q in self.templates.values():
             if q["PrevQuestId"] and abs(q["PrevQuestId"]) in self.templates:
@@ -125,7 +130,7 @@ class QuestManager:
 
 def objectives(q: dict):
     kills = [(i, q["ReqCreatureOrGOId%d" % (i + 1)], q["ReqCreatureOrGOCount%d" % (i + 1)])
-             for i in range(QUEST_OBJECTIVES) if q["ReqCreatureOrGOId%d" % (i + 1)] > 0]
+             for i in range(QUEST_OBJECTIVES) if q["ReqCreatureOrGOId%d" % (i + 1)] != 0]     # < 0 : un gameobject
     items = [(i, q["ReqItemId%d" % (i + 1)], q["ReqItemCount%d" % (i + 1)])
              for i in range(QUEST_OBJECTIVES) if q["ReqItemId%d" % (i + 1)]]
     return kills, items
@@ -327,6 +332,7 @@ class QuestLog:
             c = creatures.by_guid.get(guid)
             if c and c.values and c.values.get(F.UNIT_NPC_FLAGS) & UNIT_NPC_FLAG_QUESTGIVER:
                 await self.s.send(Opcode.SMSG_QUESTGIVER_STATUS, struct.pack("<QI", guid, self.dialog_status(c.entry)))
+        await self.s.server.gameobjects.refresh_quest_flags(self.s)      # coffres et objets de quete
 
     # --------------------------------------------------------------- accepter / progresser / rendre
     async def accept(self, q: dict) -> bool:
@@ -376,8 +382,9 @@ class QuestLog:
             for i, need_entry, need in objectives(q)[0]:
                 if need_entry == entry and st.counts[i] < need:
                     st.counts[i] += 1
+                    wire = entry if entry > 0 else (-entry) | 0x80000000      # gameobject : bit de poids fort
                     await self.s.send(Opcode.SMSG_QUESTUPDATE_ADD_KILL,
-                                      struct.pack("<IIIIQ", st.quest, entry, st.counts[i], need, guid))
+                                      struct.pack("<IIIIQ", st.quest, wire, st.counts[i], need, guid))
                     await self.send_slot(st)
                     await self.save(st)
                     await self.check_complete(q)
@@ -465,8 +472,17 @@ class QuestLog:
 
 
 # ---------------------------------------------------------------------- paquets
+def qkey(c) -> int:
+    """La cle des tables de donneurs : l'entree d'une creature, ou MOINS l'entree d'un gameobject."""
+    from .gameobjects import GameObject
+    return -c.entry if isinstance(c, GameObject) else c.entry
+
+
 def giver(s: "WorldSession", guid: int):
-    """Le PNJ doit etre visible, vivant et a portee."""
+    """Le PNJ (ou l'objet) doit etre visible, vivant et a portee."""
+    from .gameobjects import is_go_guid
+    if is_go_guid(guid):
+        return s.server.gameobjects.usable(s, guid)
     c = s.server.world.creatures.by_guid.get(guid)
     if c is None or c.dead or guid not in s.visible_creatures:
         return None
@@ -596,11 +612,11 @@ async def handle_questgiver_hello(s: "WorldSession", p: PacketReader):
     c = giver(s, guid)
     if c is None:
         return
-    t = s.server.world.creatures.templates[c.entry]
-    if t["NpcFlags"] & UNIT_NPC_FLAG_GOSSIP:
+    t = s.server.world.creatures.templates.get(c.entry) if qkey(c) > 0 else None
+    if t is not None and t["NpcFlags"] & UNIT_NPC_FLAG_GOSSIP:
         from .gossip import send_menu
         await send_menu(s, guid, t["GossipMenuId"], top_level=True)
-    elif not await send_prepared_quest(s, guid, c.entry):
+    elif not await send_prepared_quest(s, guid, qkey(c)):
         await s.send(Opcode.SMSG_GOSSIP_COMPLETE)
 
 
@@ -608,8 +624,8 @@ async def handle_query_quest(s: "WorldSession", p: PacketReader):
     guid, quest = p.uint64(), p.uint32()
     c = giver(s, guid)
     q = s.server.quests.templates.get(quest)
-    if c is None or q is None or (quest not in s.server.quests.starters.get(c.entry, ())
-                                  and quest not in s.server.quests.enders.get(c.entry, ())):
+    if c is None or q is None or (quest not in s.server.quests.starters.get(qkey(c), ())
+                                  and quest not in s.server.quests.enders.get(qkey(c), ())):
         await s.send(Opcode.SMSG_GOSSIP_COMPLETE)
         return
     await send_details(s, q, guid)
@@ -619,7 +635,7 @@ async def handle_accept_quest(s: "WorldSession", p: PacketReader):
     guid, quest = p.uint64(), p.uint32()
     c = giver(s, guid)
     q = s.server.quests.templates.get(quest)
-    if c and q and quest in s.server.quests.starters.get(c.entry, ()) and s.quests.can_take(q):
+    if c and q and quest in s.server.quests.starters.get(qkey(c), ()) and s.quests.can_take(q):
         await s.quests.accept(q)
     await s.send(Opcode.SMSG_GOSSIP_COMPLETE)
 
@@ -638,7 +654,7 @@ async def handle_request_reward(s: "WorldSession", p: PacketReader):
     guid, quest = p.uint64(), p.uint32()
     c = giver(s, guid)
     q = s.server.quests.templates.get(quest)
-    if c is None or q is None or quest not in s.server.quests.enders.get(c.entry, ()):
+    if c is None or q is None or quest not in s.server.quests.enders.get(qkey(c), ()):
         return
     if s.quests.status(quest) == QUEST_STATUS_COMPLETE or (q["Method"] == 0 and s.quests.can_take(q)):
         await send_offer_reward(s, q, guid)
@@ -648,14 +664,14 @@ async def handle_choose_reward(s: "WorldSession", p: PacketReader):
     guid, quest, choice = p.uint64(), p.uint32(), p.uint32()
     c = giver(s, guid)
     q = s.server.quests.templates.get(quest)
-    if c is None or q is None or choice >= QUEST_REWARD_CHOICES or quest not in s.server.quests.enders.get(c.entry, ()):
+    if c is None or q is None or choice >= QUEST_REWARD_CHOICES or quest not in s.server.quests.enders.get(qkey(c), ()):
         return
     if not await s.quests.reward(q, choice, guid):
         await send_offer_reward(s, q, guid)
         return
     # La suite de la chaine, si ce PNJ la donne et qu'on peut la prendre
     nxt = s.server.quests.templates.get(q["NextQuestInChain"])
-    if nxt and nxt["entry"] in s.server.quests.starters.get(c.entry, ()) and s.quests.can_take(nxt):
+    if nxt and nxt["entry"] in s.server.quests.starters.get(qkey(c), ()) and s.quests.can_take(nxt):
         await send_details(s, nxt, guid)
     else:
         await s.send(Opcode.SMSG_GOSSIP_COMPLETE)

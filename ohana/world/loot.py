@@ -126,13 +126,18 @@ class LootGenerator:
             out.append((r["item"], random.randint(r["mincountOrRef"], max(r["mincountOrRef"], r["maxcount"]))))
 
     async def generate(self, s: "WorldSession", t: dict, owner: int) -> Loot:
-        loot = Loot(owner)
-        lo, hi = t["MinLootGold"], t["MaxLootGold"]
+        loot = await self.generate_from(s, "creature_loot_template", t["LootId"], t["MinLootGold"], t["MaxLootGold"])
+        loot.owner = owner
+        return loot
+
+    async def generate_from(self, s: "WorldSession", table: str, loot_id: int, lo: int, hi: int) -> Loot:
+        """Un butin tire d'une table (creature_loot_template, gameobject_loot_template...) pour le joueur `s`."""
+        loot = Loot(s.player.guid)
         if hi:
             loot.gold = random.randint(min(lo, hi), hi)
         items: list[tuple[int, int]] = []
-        if t["LootId"]:
-            await self.process("creature_loot_template", t["LootId"], items, needs=s.quests.needs_item)
+        if loot_id:
+            await self.process(table, loot_id, items, needs=s.quests.needs_item)
         mgr = s.server.items
         await mgr.load_templates(e for e, _ in items)
         items = [(e, n) for e, n in items if e in mgr.templates][:MAX_LOOT_ITEMS]
@@ -162,6 +167,13 @@ async def set_lootable(s: "WorldSession", c: "Creature", on: bool):
 
 # ---------------------------------------------------------------------- paquets du client
 def lootable_creature(s: "WorldSession", guid: int):
+    from .gameobjects import is_go_guid
+    if is_go_guid(guid):                                  # coffre, plante, filon (etape 20)
+        go = s.server.gameobjects.by_guid.get(guid)
+        if go is None or not go.spawned or go.loot is None or s.player.guid not in go.loot.allowed:
+            return None
+        pl = s.player
+        return go if (go.x - pl.x) ** 2 + (go.y - pl.y) ** 2 + (go.z - pl.z) ** 2 <= 100 else None
     c = s.server.world.creatures.by_guid.get(guid)
     if c is None or not c.dead or getattr(c, "loot", None) is None or \
             (c.loot.owner != s.player.guid and s.player.guid not in c.loot.allowed):
@@ -182,8 +194,12 @@ async def handle_loot(s: "WorldSession", p: PacketReader):
     if c is None or c.loot.empty():
         await release(s, guid)
         return
+    await send_loot_window(s, guid, c.loot)
+
+
+async def send_loot_window(s: "WorldSession", guid: int, loot: Loot):
+    """SMSG_LOOT_RESPONSE : l'argent et les objets restants (corps ou coffre)."""
     s.looting = guid
-    loot = c.loot
     items = [i for i in loot.items if not i.taken]
     data = struct.pack("<QBIB", guid, CLIENT_LOOT_CORPSE, loot.gold, len(items))
     mgr = s.server.items
@@ -231,12 +247,19 @@ async def handle_autostore_loot_item(s: "WorldSession", p: PacketReader):
         await inv.push_result(it, item.count, from_npc=False)
     log.info("%s ramasse %d x %d", s.player.name, item.count, item.entry)
     await s.quests.on_items_changed(item.entry, item.count)      # « Viande de loup coriace : 3/8 »
+    await s.server.gameobjects.refresh_quest_flags(s)            # assez de Recolte de Milly : ne scintille plus
 
 
 async def handle_loot_release(s: "WorldSession", p: PacketReader):
     guid = p.uint64()
     s.looting = 0
     await release(s, guid)
+    from .gameobjects import is_go_guid
+    if is_go_guid(guid):
+        go = s.server.gameobjects.by_guid.get(guid)
+        if go is not None and go.spawned and go.looter == s.player.guid:
+            await s.server.gameobjects.on_loot_released(s, go)
+        return
     c = s.server.world.creatures.by_guid.get(guid)
     if c is not None and getattr(c, "loot", None) is not None and c.loot.empty() and c.dead:
         await set_lootable(s, c, False)              # plus rien : le corps ne scintille plus

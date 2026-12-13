@@ -91,6 +91,26 @@ TYPEID_ITEM = 1
 TYPEID_CONTAINER = 2                          # un sac : un objet qui contient d'autres objets
 TYPEID_UNIT = 3
 TYPEID_PLAYER = 4
+TYPEID_GAMEOBJECT = 5                         # portes, coffres, chaises, plantes, filons... (etape 20)
+TYPEMASK_GAMEOBJECT = 0x20
+
+# GameObjects (meme numerotation que CMaNGOS Classic)
+GAMEOBJECT_CREATED_BY = OBJECT_END + 0x00     # 2 champs
+GAMEOBJECT_DISPLAYID = OBJECT_END + 0x02
+GAMEOBJECT_FLAGS = OBJECT_END + 0x03
+GAMEOBJECT_ROTATION = OBJECT_END + 0x04       # 4 flottants (quaternion)
+GAMEOBJECT_STATE = OBJECT_END + 0x08          # 0 actif (porte ouverte), 1 pret (fermee)
+GAMEOBJECT_POS_X = OBJECT_END + 0x09
+GAMEOBJECT_POS_Y = OBJECT_END + 0x0A
+GAMEOBJECT_POS_Z = OBJECT_END + 0x0B
+GAMEOBJECT_FACING = OBJECT_END + 0x0C
+GAMEOBJECT_DYN_FLAGS = OBJECT_END + 0x0D      # 1 = activable (objet de quete qui scintille)
+GAMEOBJECT_FACTION = OBJECT_END + 0x0E
+GAMEOBJECT_TYPE_ID = OBJECT_END + 0x0F
+GAMEOBJECT_LEVEL = OBJECT_END + 0x10
+GAMEOBJECT_ARTKIT = OBJECT_END + 0x11
+GAMEOBJECT_ANIMPROGRESS = OBJECT_END + 0x12
+GAMEOBJECT_END = OBJECT_END + 0x14
 HIGHGUID_ITEM = 0x4000            # guid d'un objet = 4000 << 48 | numero
 HIGHGUID_UNIT = 0xF130            # guid d'une creature = F130 << 48 | entree << 24 | numero d'apparition
 TYPEMASK_OBJECT, TYPEMASK_ITEM, TYPEMASK_UNIT, TYPEMASK_PLAYER = 0x01, 0x02, 0x08, 0x10

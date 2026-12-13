@@ -99,6 +99,8 @@ class WorldSession:
         self.player: Player | None = None
         self.visible: set[int] = set()              # guids des joueurs que je vois
         self.visible_creatures: set[int] = set()    # guids des creatures que je vois
+        self.visible_gos: set[int] = set()          # guids des gameobjects que je vois
+        self.go_dyn_flags: dict[int, int] = {}      # objets de quete : actives ou non pour moi
         self.locale = "enUS"
         self.inventory = Inventory(self)
         self.gossip = None                          # (guid du PNJ, choix du menu affiche)
@@ -176,6 +178,9 @@ class WorldSession:
             Opcode.CMSG_LEARN_TALENT: lambda p: talents.handle_learn_talent(self, p),
             Opcode.CMSG_FORCE_RUN_SPEED_CHANGE_ACK: lambda p: mounts.handle_speed_ack(self, p),
             Opcode.CMSG_GROUP_INVITE: lambda p: self.server.groups.handle_invite(self, p),
+            Opcode.CMSG_GAMEOBJECT_QUERY: lambda p: self.server.gameobjects.handle_query(self, p),
+            Opcode.CMSG_GAMEOBJ_USE: lambda p: self.server.gameobjects.handle_use(self, p),
+            Opcode.CMSG_PAGE_TEXT_QUERY: lambda p: self.server.gameobjects.handle_page_text_query(self, p),
             Opcode.CMSG_GROUP_ACCEPT: lambda p: self.server.groups.handle_accept(self, p),
             Opcode.CMSG_GROUP_DECLINE: lambda p: self.server.groups.handle_decline(self, p),
             Opcode.CMSG_GROUP_UNINVITE: lambda p: self.server.groups.handle_uninvite(self, p),
