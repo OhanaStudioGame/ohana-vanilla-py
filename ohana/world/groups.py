@@ -96,6 +96,7 @@ class Group:
         self.subgroup: dict[int, int] = {}             # membre -> sous-groupe 0-7
         self.assistants: set[int] = set()
         self.icons = [0] * TARGET_ICON_COUNT            # marqueurs de cible : etoile, cercle, losange...
+        self.instances: dict[int, int] = {}            # carte -> instance du groupe (etape 28)
 
     def max_size(self) -> int:
         return MAX_RAID_SIZE if self.raid else MAX_GROUP_SIZE
@@ -460,7 +461,7 @@ class GroupManager:
         out = []
         for m in self.online_members(g):
             pl = m.player
-            if pl.map == s.player.map and (pl.x - c.x) ** 2 + (pl.y - c.y) ** 2 + (pl.z - c.z) ** 2 <= REWARD_DISTANCE ** 2:
+            if (pl.map, pl.instance) == (s.player.map, s.player.instance) and (pl.x - c.x) ** 2 + (pl.y - c.y) ** 2 + (pl.z - c.z) ** 2 <= REWARD_DISTANCE ** 2:
                 out.append(m)
         return out or [s]
 

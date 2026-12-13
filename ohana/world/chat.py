@@ -17,6 +17,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ..shared.bytebuf import PacketReader, PacketWriter
+from .creatures import LOCALE_INDEX
 from .opcodes import Opcode
 
 if TYPE_CHECKING:
@@ -128,7 +129,8 @@ async def handle_command(s: "WorldSession", line: str) -> bool:
     gd = s.server.gamedata
 
     if cmd in ("aide", "help"):
-        await system_message(s, "Commandes : .aide  .gps  .qui  .argent <pieces d'or>  .competences  .niveau <n>  .objet <id> [nombre]")
+        await system_message(s, "Commandes : .aide  .gps  .qui  .argent <pieces d'or>  .competences  .niveau <n>  .objet <id> [nombre]"
+                                "  .tp <carte> <x> <y> <z>  .donjon [nom]  .instance")
     elif cmd in ("argent", "money"):
         from .gossip import command_money          # import ici pour eviter un import circulaire
         await command_money(s, parts[1:])
@@ -142,7 +144,14 @@ async def handle_command(s: "WorldSession", line: str) -> bool:
         await command_skills(s)
     elif cmd == "gps":
         await system_message(s, "Carte %d, zone %d : X %.2f  Y %.2f  Z %.2f  orientation %.2f"
-                             % (me.map, me.zone, me.x, me.y, me.z, me.o))
+                             % (me.map, me.zone, me.x, me.y, me.z, me.o)
+                             + ("  (instance %d)" % me.instance if me.instance else ""))
+    elif cmd in ("tp", "teleport"):
+        await command_teleport(s, parts[1:])
+    elif cmd in ("donjon", "dungeon"):
+        await command_dungeon(s, " ".join(parts[1:]))
+    elif cmd == "instance":
+        await command_instance(s)
     elif cmd in ("qui", "who"):
         lines = ["%d joueur(s) en ligne :" % len(s.server.world.online())]
         for other in s.server.world.online():
@@ -153,6 +162,55 @@ async def handle_command(s: "WorldSession", line: str) -> bool:
     else:
         await system_message(s, "Commande inconnue : .%s (tape .aide)" % cmd)
     return True
+
+
+async def command_teleport(s: "WorldSession", args: list[str]):
+    """.tp <carte> <x> <y> <z> [orientation] : teleportation n'importe ou (une autre carte = ecran de chargement)."""
+    try:
+        map_id, x, y, z = int(args[0]), float(args[1]), float(args[2]), float(args[3])
+        o = float(args[4]) if len(args) > 4 else s.player.o
+    except (IndexError, ValueError):
+        await system_message(s, "Usage : .tp <carte> <x> <y> <z> [orientation]   (.gps donne la position actuelle)")
+        return
+    if s.server.gamedata.map_type(map_id) < 0:
+        await system_message(s, "Carte %d inconnue (Map.dbc)" % map_id)
+        return
+    await s.server.instances.teleport(s, map_id, x, y, z, o)
+
+
+async def command_dungeon(s: "WorldSession", name: str):
+    """.donjon <nom> : a l'entree d'un donjon (declencheurs de areatrigger_teleport qui menent a un donjon).
+    Les conditions (niveau, objet, quete) s'appliquent comme en passant la porte, sauf pour un MJ."""
+    inst, gd = s.server.instances, s.server.gamedata
+    idx = LOCALE_INDEX.get(s.locale)
+    entrances = {}
+    for row in inst.triggers.values():
+        m = row["target_map"]
+        if inst.is_instanced(m) and m not in entrances:
+            entrances[m] = row
+    if not name:
+        names = sorted(gd.map_name(m, idx) for m in entrances)
+        await system_message(s, "%d donjons : %s" % (len(names), ", ".join(names) or "aucun (table areatrigger_teleport vide)"))
+        return
+    wanted = name.lower()
+    found = [r for m, r in entrances.items()
+             if wanted in gd.map_name(m, idx).lower() or wanted in (r["name"] or "").lower()]
+    if not found:
+        await system_message(s, "Aucun donjon ne correspond a « %s » (tape .donjon pour la liste)" % name)
+        return
+    await inst.use_teleport(s, found[0])
+
+
+async def command_instance(s: "WorldSession"):
+    me = s.player
+    inst = s.server.instances.instances.get(me.instance)
+    if inst is None:
+        await system_message(s, "Vous n'etes pas dans une instance.")
+        return
+    owner = ("groupe de %s" % inst.owner.leader_name) if not isinstance(inst.owner, int) else "un joueur seul"
+    await system_message(s, "Instance %d de %s : %d joueur(s), %d creature(s) en vie, liee a : %s"
+                         % (inst.id, s.server.gamedata.map_name(inst.map, LOCALE_INDEX.get(s.locale)),
+                            len(inst.players), sum(1 for c in inst.creatures if not c.dead), owner))
 
 
 async def command_item(s: "WorldSession", args: list[str]):

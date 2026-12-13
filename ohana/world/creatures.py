@@ -40,6 +40,8 @@ class Creature:
     z: float
     o: float
     spawntime: int = 300          # secondes avant de reapparaitre apres la mort
+    instance: int = 0             # copie de donjon (etape 28) ; 0 = le monde ouvert
+    db_guid: int = 0              # guid de la table creature pour une copie de donjon
     values: UpdateValues | None = field(default=None, repr=False)
     # --- etat de combat (etape 10, voir combat.py)
     home: tuple | None = None     # position d'origine (pour revenir apres un combat)
@@ -66,6 +68,8 @@ class CreatureManager:
         self.template_addons: dict[int, dict] = {}
         self.spawn_addons: dict[int, dict] = {}
         self.model_info: dict[int, dict] = {}
+        self.instanced_maps: set[int] = set()          # donjons et raids : une copie par groupe (etape 28)
+        self.instance_spawns: dict[int, list[Creature]] = defaultdict(list)
 
     # ------------------------------------------------------------------ chargement
     async def load(self):
@@ -78,8 +82,10 @@ class CreatureManager:
         for r in rows:
             c = Creature(r["guid"], r["id"], r["map"], float(r["position_x"]), float(r["position_y"]),
                          float(r["position_z"]), float(r["orientation"]), int(r["spawntimesecsmin"] or 300))
-            self.grid[self.cell(c.map, c.x, c.y)].append(c)
-            self.by_guid[c.guid] = c
+            if c.map in self.instanced_maps:            # donjon : un modele, copie a chaque nouvelle instance
+                self.instance_spawns[c.map].append(c)
+                continue
+            self.add(c)
         for r in await self.db.query("SELECT entry, mount, sheath_state, emote FROM creature_template_addon"):
             self.template_addons[r["entry"]] = r
         for r in await self.db.query("SELECT guid, mount, sheath_state, emote FROM creature_addon"):
@@ -87,25 +93,35 @@ class CreatureManager:
         log.info("%d creatures chargees dans %d cases de grille", len(self.by_guid), len(self.grid))
 
     @staticmethod
-    def cell(map_id: int, x: float, y: float) -> tuple:
-        return map_id, math.floor(x / CELL), math.floor(y / CELL)
+    def cell(map_id: int, x: float, y: float, instance: int = 0) -> tuple:
+        return map_id, instance, math.floor(x / CELL), math.floor(y / CELL)
+
+    def add(self, c: Creature):
+        self.grid[self.cell(c.map, c.x, c.y, c.instance)].append(c)
+        self.by_guid[c.guid] = c
+
+    def remove(self, c: Creature):
+        cell = self.grid.get(self.cell(c.map, c.x, c.y, c.instance))
+        if cell and c in cell:
+            cell.remove(c)
+        self.by_guid.pop(c.guid, None)
 
     def relocate(self, c: Creature, x: float, y: float, z: float):
         """Deplace une creature, en changeant de case de grille si besoin."""
-        old, new = self.cell(c.map, c.x, c.y), self.cell(c.map, x, y)
+        old, new = self.cell(c.map, c.x, c.y, c.instance), self.cell(c.map, x, y, c.instance)
         c.x, c.y, c.z = x, y, z
         if old != new:
             self.grid[old].remove(c)
             self.grid[new].append(c)
 
-    def nearby(self, map_id: int, x: float, y: float, z: float, dist: float) -> list[Creature]:
+    def nearby(self, map_id: int, x: float, y: float, z: float, dist: float, instance: int = 0) -> list[Creature]:
         """Creatures a moins de `dist` metres : on ne fouille que les cases voisines."""
-        _, cx, cy = self.cell(map_id, x, y)
+        _, _, cx, cy = self.cell(map_id, x, y, instance)
         r = int(math.ceil(dist / CELL))
         out = []
         for i in range(cx - r, cx + r + 1):
             for j in range(cy - r, cy + r + 1):
-                for c in self.grid.get((map_id, i, j), ()):
+                for c in self.grid.get((map_id, instance, i, j), ()):
                     if (c.x - x) ** 2 + (c.y - y) ** 2 + (c.z - z) ** 2 <= dist * dist:
                         out.append(c)
         return out
@@ -183,7 +199,7 @@ class CreatureManager:
         v.set_bytes(F.UNIT_FIELD_BYTES_2, 0, F.UNIT_BYTE2_FLAG_AURAS)
 
         # Extras : l'apparition a priorite sur le modele
-        addon = self.spawn_addons.get(c.spawn_id) or self.template_addons.get(c.entry)
+        addon = self.spawn_addons.get(c.db_guid or c.spawn_id) or self.template_addons.get(c.entry)
         if addon:
             if addon["mount"]:
                 v.set_uint32(F.UNIT_FIELD_MOUNTDISPLAYID, addon["mount"])

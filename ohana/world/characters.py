@@ -116,6 +116,7 @@ MIGRATIONS = [
     ("characters", "talent_reset_cost", "INTEGER NOT NULL DEFAULT 0"),  # prix du dernier oubli des talents
     ("characters", "logout_time", "INTEGER NOT NULL DEFAULT 0"),     # pour la liste de guilde (« il y a 3 jours »)
     ("characters", "bank_slots", "INTEGER NOT NULL DEFAULT 0"),      # emplacements de sacs de banque achetes
+    ("characters", "instance_id", "INTEGER NOT NULL DEFAULT 0"),     # copie de donjon ou l'on s'est deconnecte
 ]
 
 
@@ -169,9 +170,9 @@ class CharacterDB:
         return await asyncio.to_thread(self._run, f"INSERT INTO characters ({cols}) VALUES ({marks})",
                                        tuple(c.values()), False)
 
-    async def save_position(self, guid, map_id, zone, x, y, z, o) -> None:
-        await asyncio.to_thread(self._run, "UPDATE characters SET map = ?, zone = ?, x = ?, y = ?, z = ?, orientation = ?"
-                                " WHERE guid = ?", (map_id, zone, x, y, z, o, guid), False)
+    async def save_position(self, guid, map_id, zone, x, y, z, o, instance: int = 0) -> None:
+        await asyncio.to_thread(self._run, "UPDATE characters SET map = ?, zone = ?, x = ?, y = ?, z = ?, orientation = ?,"
+                                " instance_id = ? WHERE guid = ?", (map_id, zone, x, y, z, o, instance, guid), False)
 
     async def set_first_login_done(self, guid: int) -> None:
         await asyncio.to_thread(self._run, "UPDATE characters SET first_login = 0 WHERE guid = ?", (guid,), False)

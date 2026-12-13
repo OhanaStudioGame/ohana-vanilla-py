@@ -130,6 +130,7 @@ class WorldSession:
         self.looting = 0                            # guid du corps dont la fenetre de butin est ouverte
         self.vendor = None                          # (guid du PNJ, articles de la boutique ouverte)
         self.opcode = 0                             # opcode du paquet en cours de traitement
+        self.transfer = None                        # teleportation lointaine en cours (etape 28)
         self._last_vis_check = (0.0, None)
         self.handlers = {
             Opcode.CMSG_PING: self.handle_ping,
@@ -180,6 +181,9 @@ class WorldSession:
             Opcode.CMSG_FORCE_RUN_SPEED_CHANGE_ACK: lambda p: mounts.handle_speed_ack(self, p),
             Opcode.CMSG_GROUP_INVITE: lambda p: self.server.groups.handle_invite(self, p),
             Opcode.CMSG_BANKER_ACTIVATE: lambda p: bank.handle_banker_activate(self, p),
+            Opcode.CMSG_AREATRIGGER: lambda p: self.server.instances.handle_area_trigger(self, p),
+            Opcode.MSG_MOVE_WORLDPORT_ACK: self.handle_worldport_ack,
+            Opcode.CMSG_RESET_INSTANCES: lambda p: self.server.instances.handle_reset_instances(self, p),
             Opcode.CMSG_BUY_BANK_SLOT: lambda p: bank.handle_buy_bank_slot(self, p),
             Opcode.CMSG_AUTOBANK_ITEM: lambda p: bank.handle_autobank_item(self, p),
             Opcode.CMSG_AUTOSTORE_BANK_ITEM: lambda p: bank.handle_autostore_bank_item(self, p),
@@ -488,6 +492,8 @@ class WorldSession:
                     o=c["orientation"], char=c)
         self.player = pl
         wdb = self.server.world_db
+        if self.server.instances.is_instanced(pl.map):        # deconnecte dans un donjon : on retrouve sa copie
+            pl.instance = await self.server.instances.login_instance(self, c["instance_id"])
 
         # 1. La carte et la position : le client lance l'ecran de chargement
         await self.send(Opcode.SMSG_LOGIN_VERIFY_WORLD,
@@ -536,8 +542,6 @@ class WorldSession:
         items = await self.server.chars.items(guid)
         mgr = self.server.items
         await mgr.load_templates(it["entry"] for it in items)
-        equipped_blocks, other_blocks = [], []
-        now = self.server.uptime_ms()
         self.inventory.items.clear()
         for it in items:
             if it["entry"] not in mgr.templates:
@@ -560,17 +564,9 @@ class WorldSession:
             self.inventory.link(pos, inv_item, links)        # case du joueur ou du sac + ITEM_FIELD_CONTAINED
             if pos >= EQUIPMENT_END and mgr.templates[inv_item.entry]["InventoryType"] == INVTYPE_AMMO:
                 values.set_uint32(F.PLAYER_AMMO_ID, inv_item.entry)
-        for pos, inv_item in sorted(self.inventory.items.items()):
-            block = create_block(inv_item.guid, mgr.type_id(inv_item.entry), UPDATEFLAG_ALL, (0, 0, 0, 0), now,
-                                 inv_item.values)
-            (equipped_blocks if pos < EQUIPMENT_END else other_blocks).append(block)
         # Le journal de quetes : lui aussi dans les champs du joueur
         await self.quests.load(values)
-        flags = UPDATEFLAG_SELF | UPDATEFLAG_ALL | UPDATEFLAG_LIVING | UPDATEFLAG_HAS_POSITION
-        player_block = create_block(guid, TYPEID_PLAYER, flags, (pl.x, pl.y, pl.z, pl.o), now, values)
-        # Ordre de CMaNGOS : objets equipes, le joueur, puis le reste (les sacs avant leur contenu)
-        for packet in update_packets(equipped_blocks + [player_block] + other_blocks):
-            await self.send(Opcode.SMSG_UPDATE_OBJECT, packet)
+        await self.send_self_create()
         await self.send(Opcode.SMSG_INIT_WORLD_STATES, PacketWriter().uint32(pl.map).uint32(pl.zone).uint16(0).data())
         # Ce que le personnage a le droit d'equiper (sinon tout est rouge chez les marchands)
         await spells.send_proficiencies(self, *self.proficiency)
@@ -588,6 +584,54 @@ class WorldSession:
         await self.server.mail.on_login(self)                  # « Vous avez du courrier »
         await chat.system_message(self, "Bienvenue sur Ohana Python ! %d joueur(s) en ligne. Tape .aide"
                                   % len(self.server.world.online()))
+
+    async def send_self_create(self):
+        """Le joueur se « cree » lui-meme chez son client, avec tous ses objets : a la connexion, et apres
+        chaque teleportation lointaine (le client oublie tout en changeant de carte).
+        Ordre de CMaNGOS : objets equipes, le joueur, puis le reste (les sacs avant leur contenu)."""
+        pl, mgr = self.player, self.server.items
+        now = self.server.uptime_ms()
+        equipped_blocks, other_blocks = [], []
+        for pos, inv_item in sorted(self.inventory.items.items()):
+            block = create_block(inv_item.guid, mgr.type_id(inv_item.entry), UPDATEFLAG_ALL, (0, 0, 0, 0), now,
+                                 inv_item.values)
+            (equipped_blocks if pos < EQUIPMENT_END else other_blocks).append(block)
+        flags = UPDATEFLAG_SELF | UPDATEFLAG_ALL | UPDATEFLAG_LIVING | UPDATEFLAG_HAS_POSITION
+        player_block = create_block(pl.guid, TYPEID_PLAYER, flags, (pl.x, pl.y, pl.z, pl.o), now, pl.values)
+        for packet in update_packets(equipped_blocks + [player_block] + other_blocks):
+            await self.send(Opcode.SMSG_UPDATE_OBJECT, packet)
+
+    async def teleport_far(self, map_id: int, x: float, y: float, z: float, o: float, instance: int = 0):
+        """Teleportation vers une autre carte (ou une autre copie de donjon) : ecran de chargement.
+        SMSG_TRANSFER_PENDING (carte) puis SMSG_NEW_WORLD (carte, x, y, z, o) ; on quitte le monde tout de suite,
+        on y revient quand le client repond MSG_MOVE_WORLDPORT_ACK (carte chargee)."""
+        pl = self.player
+        await casting.interrupt(self)
+        await trade.cancel(self)
+        if self.looting:
+            await loot.release(self, self.looting)
+        self.attacking = 0
+        self.gossip = self.vendor = None
+        await self.server.world.remove(self)
+        log.info("%s part vers %s (carte %d, instance %d)", pl.name, self.server.gamedata.map_name(map_id),
+                 map_id, instance)
+        pl.map, pl.x, pl.y, pl.z, pl.o, pl.instance = map_id, x, y, z, o, instance
+        self.transfer = map_id
+        await self.send(Opcode.SMSG_TRANSFER_PENDING, struct.pack("<I", map_id))
+        await self.send(Opcode.SMSG_NEW_WORLD, struct.pack("<Iffff", map_id, x, y, z, o))
+
+    async def handle_worldport_ack(self, p: PacketReader):
+        """La nouvelle carte est chargee : on renvoie le joueur a lui-meme, puis on rejoint le monde."""
+        if self.player is None or self.transfer is None:
+            return
+        self.transfer = None
+        pl = self.player
+        await self.send_self_create()
+        await self.send(Opcode.SMSG_INIT_WORLD_STATES, PacketWriter().uint32(pl.map).uint32(pl.zone).uint16(0).data())
+        self._last_vis_check = (time.monotonic(), (pl.x, pl.y))
+        await self.server.world.add(self)
+        await self.save_player()
+        log.info("%s arrive sur %s (%.1f, %.1f, %.1f)", pl.name, self.server.gamedata.map_name(pl.map), pl.x, pl.y, pl.z)
 
     async def handle_name_query(self, p: PacketReader):
         """Le client demande le nom d'un joueur a partir de son guid (pour l'afficher au-dessus de sa tete)."""
@@ -610,7 +654,7 @@ class WorldSession:
         """MSG_MOVE_* : drapeaux, temps, x, y, z, orientation...
         On met a jour la position, puis on RELAIE le paquet tel quel aux joueurs qui nous voient,
         precede de notre guid compacte (c'est exactement ce que fait mangosd)."""
-        if not self.player or p.remaining() < 24:
+        if not self.player or p.remaining() < 24 or self.transfer is not None:
             return
         pl = self.player
         pl.move_flags = p.uint32()                   # avance, recule, saute, nage...
@@ -707,4 +751,4 @@ class WorldSession:
 
     async def save_player(self):
         pl = self.player
-        await self.server.chars.save_position(pl.guid, pl.map, pl.zone, pl.x, pl.y, pl.z, pl.o)
+        await self.server.chars.save_position(pl.guid, pl.map, pl.zone, pl.x, pl.y, pl.z, pl.o, pl.instance)

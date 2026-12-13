@@ -36,12 +36,14 @@ class World:
     # ------------------------------------------------------------------ entree / sortie
     async def add(self, s: "WorldSession"):
         self.sessions[s.player.guid] = s
+        self.server.instances.on_enter(s)              # etape 28 : qui est dans quelle copie de donjon
         await self.update_visibility(s)
 
     async def remove(self, s: "WorldSession"):
         if s.player is None or s.player.guid not in self.sessions:
             return
         del self.sessions[s.player.guid]
+        self.server.instances.on_leave(s)
         for guid in list(s.visible):
             other = self.sessions.get(guid)
             if other:
@@ -60,7 +62,8 @@ class World:
 
     # ------------------------------------------------------------------ visibilite
     def can_see(self, a: "WorldSession", b: "WorldSession") -> bool:
-        return a.player.map == b.player.map and a.player.distance_to(b.player) <= self.visibility
+        return (a.player.map, a.player.instance) == (b.player.map, b.player.instance) \
+            and a.player.distance_to(b.player) <= self.visibility
 
     async def update_visibility(self, s: "WorldSession"):
         """A appeler quand un joueur arrive ou se deplace."""
@@ -90,7 +93,7 @@ class World:
         if self.creatures is None:
             return
         p = s.player
-        near = self.creatures.nearby(p.map, p.x, p.y, p.z, self.visibility)
+        near = self.creatures.nearby(p.map, p.x, p.y, p.z, self.visibility, p.instance)
         near_guids = {c.guid for c in near}
         new = [c for c in near if c.guid not in s.visible_creatures]
         gone = [g for g in s.visible_creatures if g not in near_guids]
@@ -135,5 +138,6 @@ class World:
     async def send_in_range(self, s: "WorldSession", distance: float, opcode: int, payload: bytes):
         """Envoie a soi-meme et a tous les joueurs de la meme carte a moins de `distance` metres (chat)."""
         for other in self.online():
-            if other is s or (other.player.map == s.player.map and other.player.distance_to(s.player) <= distance):
+            if other is s or ((other.player.map, other.player.instance) == (s.player.map, s.player.instance)
+                              and other.player.distance_to(s.player) <= distance):
                 await other.send(opcode, payload)

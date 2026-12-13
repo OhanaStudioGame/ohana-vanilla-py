@@ -32,6 +32,9 @@ class GameData:
         self.talent_tabs = DBCFile(p / "TalentTab.dbc")
         # Prix des emplacements de sacs de banque (etape 27)
         self.bank_slot_prices = {r[0]: r[1] for r in DBCFile(p / "BankBagSlotPrices.dbc")}
+        # Cartes et declencheurs de zone (etape 28) : donjons, raids, champs de bataille
+        self.maps = DBCFile(p / "Map.dbc")
+        self.area_triggers = DBCFile(p / "AreaTrigger.dbc")
         # Factions (etape 12) : qui est hostile a qui
         self.faction_templates = DBCFile(p / "FactionTemplate.dbc")
         # Sorts (etape 15) : portee, temps d'incantation, duree
@@ -40,6 +43,31 @@ class GameData:
         self.spell_durations = DBCFile(p / "SpellDuration.dbc")
         log.info("DBC charges depuis %s (%d races, %d classes, %d modeles, %d sorts)", p, self.races.count,
                  self.classes.count, self.display_info.count, self.spells.count)
+
+    # Map.dbc : 0 = id, 1 = nom interne, 2 = type (0 monde, 1 donjon, 2 raid, 3 champ de bataille), 4+ = noms
+    MAP_COMMON, MAP_INSTANCE, MAP_RAID, MAP_BATTLEGROUND = 0, 1, 2, 3
+
+    def map_type(self, map_id: int) -> int:
+        return self.maps.uint(map_id, 2) if self.maps.get(map_id) else -1
+
+    def map_name(self, map_id: int, locale_index: int | None = None) -> str:
+        if self.maps.get(map_id) is None:
+            return "carte %d" % map_id
+        return (self.maps.string(map_id, 4 + (locale_index or 0)) or self.maps.string(map_id, 4)
+                or self.maps.string(map_id, 6) or self.maps.string(map_id, 1))
+
+    def instanced_maps(self) -> set[int]:
+        return {r[0] for r in self.maps if r[2] in (self.MAP_INSTANCE, self.MAP_RAID)}
+
+    # AreaTrigger.dbc : 0 = id, 1 = carte, 2-4 = x y z, 5 = rayon, 6-9 = boite (longueur, largeur, hauteur, orientation)
+    def area_trigger(self, trigger_id: int):
+        r = self.area_triggers.get(trigger_id)
+        if r is None:
+            return None
+        f = self.area_triggers.float
+        return {"map": r[1], "x": f(trigger_id, 2), "y": f(trigger_id, 3), "z": f(trigger_id, 4),
+                "radius": f(trigger_id, 5), "box": (f(trigger_id, 6), f(trigger_id, 7), f(trigger_id, 8)),
+                "box_o": f(trigger_id, 9)}
 
     # ChrRaces.dbc : 2 = faction, 4 = modele homme, 5 = modele femme, 16 = cinematique, 17+2 = nom frFR
     def race_faction(self, race: int) -> int:

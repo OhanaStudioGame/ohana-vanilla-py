@@ -26,6 +26,7 @@ from .group_loot import GroupLoot
 from .guilds import GuildManager
 from .mail import MailManager
 from .auction import AuctionManager
+from .instances import InstanceManager
 from .groups import GroupManager
 from .trainers import TrainerData
 from .session import WorldSession
@@ -48,6 +49,7 @@ class WorldServer:
         self.started = time.monotonic()
         self.items = ItemManager(world_db, self.gamedata)
         self.world = World(self, float(self.wcfg.get("visibility_distance", 100)), CreatureManager(world_db))
+        self.world.creatures.instanced_maps = self.gamedata.instanced_maps()     # etape 28
         self.combat = CombatManager(self)
         self.auras = AuraManager(self)
         self.loot = LootGenerator(world_db)
@@ -60,6 +62,7 @@ class WorldServer:
         self.guilds = GuildManager(self)
         self.mail = MailManager(self)
         self.auctions = AuctionManager(self)
+        self.instances = InstanceManager(self)
 
     def uptime_ms(self) -> int:
         """Horloge du serveur en millisecondes (utilisee dans les paquets de mouvement)."""
@@ -100,6 +103,7 @@ class WorldServer:
         await self.guilds.load()
         await self.mail.load()
         await self.auctions.load()
+        await self.instances.load()
         self.combat.start()
         server = await asyncio.start_server(self.handle_client, host, port)
         log.info("Serveur de monde a l'ecoute sur %s:%d", host, port)

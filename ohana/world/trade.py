@@ -73,7 +73,7 @@ class TradeData:
 
 def distance(a: "WorldSession", b: "WorldSession") -> float:
     pa, pb = a.player, b.player
-    if pa.map != pb.map:
+    if (pa.map, pa.instance) != (pb.map, pb.instance):
         return 1e9
     return ((pa.x - pb.x) ** 2 + (pa.y - pb.y) ** 2 + (pa.z - pb.z) ** 2) ** 0.5
 

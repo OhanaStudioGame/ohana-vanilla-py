@@ -25,6 +25,7 @@ dbc_path = "C:/Servers/Vanilla/dbc"   # DBC extraits du client (ceux de CMaNGOS 
 visibility_distance = 100              # metres : au-dela, les joueurs ne se voient plus
 guild_charter_signatures = 9           # signatures pour fonder une guilde (0 = seul, pour tester)
 mail_delivery_delay = 3600             # secondes avant l'arrivee d'une lettre avec objet vers un autre compte
+instance_unload_delay = 1800           # secondes : une copie de donjon vide est detruite (monstres neufs ensuite)
 
 [log]
 level = "INFO"             # DEBUG pour voir chaque connexion

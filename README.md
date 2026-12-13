@@ -37,7 +37,7 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 25 | Courrier : envoyer, recevoir, objets, argent, contre-remboursement, renvoi, copie | ✅ |
 | 26 | Hôtel des ventes : vendre, chercher, enchérir, achat immédiat, annuler, courrier | ✅ |
 | 27 | Banque : 24 cases, sacs de banque à acheter, rangement automatique | ✅ |
-| 28 | Instances de donjons | à venir |
+| 28 | Instances de donjons : téléportation lointaine, portes de donjon, une copie par groupe, réinitialisation | ✅ |
 | 29 | JcJ : duels | à venir |
 | 30 | JcJ : champs de bataille | à venir |
 
@@ -130,6 +130,17 @@ ohana/
     casting.py         lancer des sorts : incantation, effets, auras, points de combo, objets à utiliser
     trainers.py        les maîtres : liste, apprendre un sort, rangs, nouvelles compétences
     conditions.py      les conditions de la base (classe, niveau, quête…)
+    talents.py         les talents : apprendre, points libres, oubli chez le maître
+    mounts.py          les montures : aura, vitesse, quand on descend
+    groups.py          groupes et raids : invitations, chef, sous-groupes, appel, marqueurs
+    gameobjects.py     les objets du décor : coffres, portes, boîtes aux lettres, objets de quête
+    group_loot.py      le butin de groupe : chacun son tour, jets de dés Besoin / Cupidité
+    trade.py           les échanges entre joueurs
+    guilds.py          les guildes : charte, rangs, message du jour, tabard
+    mail.py            le courrier : lettres, argent, objets, contre-remboursement
+    auction.py         l'hôtel des ventes : vendre, enchérir, achat immédiat
+    bank.py            la banque : cases, sacs de banque, rangement automatique
+    instances.py       les donjons : portes, copies par groupe, réinitialisation
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -899,3 +910,40 @@ la fenêtre est ouverte.
   `SMSG_BUY_BANK_SLOT_RESULT` n'est envoyé qu'en cas d'échec.
 
 Comme dans CMaNGOS, ce qui est à la banque ne compte pas pour les quêtes et ne reçoit jamais le butin.
+
+## Notes de cours : les instances de donjons
+
+**Une carte, plusieurs copies.** `Map.dbc` (colonne 2) dit si une carte est le monde (0), un donjon (1), un raid
+(2) ou un champ de bataille (3). Pour les donjons et les raids, chaque groupe reçoit sa propre copie, avec ses
+propres monstres. Ici une instance est un simple numéro : joueurs, créatures et objets ont un attribut `instance`
+(0 = le monde ouvert) et les grilles de visibilité sont rangées par `(carte, instance, case)`. Au démarrage, les
+créatures et objets des cartes instanciées ne sont pas posés dans le monde : ce sont des **modèles**, copiés avec
+de nouveaux GUID à chaque création d'instance (`instances.py`).
+
+**À qui appartient une instance.** En groupe, au groupe : tous les membres arrivent dans la même copie. Seul, au
+joueur ; s'il forme ensuite un groupe dont il est le chef, son instance passe au groupe. Un joueur qui se retrouve
+dans une instance qui n'est plus la sienne (exclu, groupe dissous) reçoit `SMSG_RAID_GROUP_ONLY` (60 000 ms) : le
+compte à rebours s'affiche, puis il est renvoyé à son foyer. Les MJ en sont dispensés, comme dans CMaNGOS. Une
+instance vide depuis `instance_unload_delay` secondes (30 min) est détruite. `CMSG_RESET_INSTANCES` (clic droit
+sur son portrait) la détruit tout de suite si personne n'est dedans : `SMSG_INSTANCE_RESET (carte)`, sinon
+`SMSG_INSTANCE_RESET_FAILED (raison 0, carte)`. Simplification : pas de sauvegarde de raid d'une semaine.
+
+**Les portes : les déclencheurs de zone.** Le client connaît les zones d'`AreaTrigger.dbc` (une sphère ou une
+boîte orientée) et envoie `CMSG_AREATRIGGER (id)` quand on y entre. Le serveur vérifie qu'on y est vraiment
+(marge de 5 m), puis lit `areatrigger_teleport` : destination, niveau, objets et quête demandés. Un refus est un
+texte jaune au milieu de l'écran, `SMSG_AREA_TRIGGER_MESSAGE (longueur, texte)`, ou `SMSG_TRANSFER_ABORTED`
+(carte, raison, 0) quand le donjon est plein (5 joueurs, 40 pour un raid, qui demande aussi un groupe de raid).
+
+**La téléportation lointaine.** Changer de carte, c'est un écran de chargement :
+1. `SMSG_TRANSFER_PENDING (carte)` puis `SMSG_NEW_WORLD (carte, x, y, z, o)`. Le serveur retire le joueur du
+   monde tout de suite ; le client charge la carte et **oublie tous les objets**, y compris lui-même ;
+2. le client répond `MSG_MOVE_WORLDPORT_ACK` (vide) quand c'est chargé. Le serveur renvoie alors le bloc de
+   création du joueur et de tous ses objets (`session.send_self_create`, le même code qu'à la connexion), puis
+   `SMSG_INIT_WORLD_STATES`, et rejoint le monde : les joueurs et créatures de la copie apparaissent.
+Les mouvements reçus pendant le chargement sont ignorés. La pierre de foyer utilise le même chemin : elle sort
+enfin d'un donjon ou d'un autre continent. On se reconnecte dans sa copie si elle existe encore
+(colonne `characters.instance_id`), sinon dans une copie neuve.
+
+**Pour tester** : `.donjon` liste les donjons, `.donjon mortemines` mène à l'entrée (avec les conditions de la
+porte, sauf pour un MJ), `.instance` donne le numéro de la copie et qui y est lié, `.tp <carte> <x> <y> <z>`
+téléporte n'importe où (`.gps` donne la position actuelle).

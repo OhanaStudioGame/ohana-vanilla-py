@@ -179,7 +179,8 @@ class CombatManager:
         await self.server.gameobjects.tick(now)
         await self.server.group_loot.tick(now)
         await self.server.mail.tick(now)                   # lettres retardees qui arrivent
-        await self.server.auctions.tick(now)               # ventes terminees             # jets de des termines au bout d'une minute            # portes qui se referment, coffres qui reapparaissent
+        await self.server.auctions.tick(now)
+        await self.server.instances.tick(now)              # instances vides detruites, joueurs a renvoyer               # ventes terminees             # jets de des termines au bout d'une minute            # portes qui se referment, coffres qui reapparaissent
         for s in self.world.online():
             await self.player_tick(s, now, dt)
         for guid in list(self.active):
@@ -475,7 +476,7 @@ class CombatManager:
                 self.active.discard(c.guid)
             return
         s = self.world.sessions.get(c.target)
-        if s is None or s.dead or s.player.map != c.map:
+        if s is None or s.dead or (s.player.map, s.player.instance) != (c.map, c.instance):
             await self.evade(c, now)
             return
         pl = s.player

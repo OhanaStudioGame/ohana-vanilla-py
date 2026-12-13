@@ -78,6 +78,7 @@ class GameObject:
     respawn_secs: tuple = (DEFAULT_RESPAWN, DEFAULT_RESPAWN)
     start_state: int = GO_STATE_READY
     anim: int = 100
+    instance: int = 0                     # copie de donjon (etape 28)
     values: UpdateValues | None = field(default=None, repr=False)
     spawned: bool = True
     respawn_at: float = 0.0
@@ -103,7 +104,8 @@ class GameObjectManager:
         self.grid: dict[tuple, list[GameObject]] = defaultdict(list)
         self.quest_items: dict[int, set[int]] = {}    # id de butin -> objets de quete qu'il peut contenir
         self.locks = None
-        self.pending: set[int] = set()                 # guids a surveiller : porte a refermer, objet a faire revenir
+        self.pending: set[int] = set()
+        self.instance_spawns: dict[int, list[GameObject]] = defaultdict(list)                 # guids a surveiller : porte a refermer, objet a faire revenir
 
     # ------------------------------------------------------------------ chargement
     async def load(self):
@@ -129,23 +131,36 @@ class GameObjectManager:
                             a.get("state", r.get("state", GO_STATE_READY)), a.get("animprogress", 100))
             if lo < 0:                                      # temps negatif : apparait seulement sur script
                 go.spawned = False
-            self.by_guid[go.guid] = go
-            self.grid[self.cell(go.map, go.x, go.y)].append(go)
+            if go.map in self.server.world.creatures.instanced_maps:
+                self.instance_spawns[go.map].append(go)     # donjon : copie a chaque instance
+                continue
+            self.add(go)
         for r in await self.db.query("SELECT entry, item FROM gameobject_loot_template WHERE ChanceOrQuestChance < 0"):
             self.quest_items.setdefault(r["entry"], set()).add(r["item"])
         log.info("%d gameobjects (%d modeles) charges", len(self.by_guid), len(self.templates))
 
     @staticmethod
-    def cell(map_id: int, x: float, y: float) -> tuple:
-        return map_id, int(x // CELL_SIZE), int(y // CELL_SIZE)
+    def cell(map_id: int, x: float, y: float, instance: int = 0) -> tuple:
+        return map_id, instance, int(x // CELL_SIZE), int(y // CELL_SIZE)
 
-    def nearby(self, map_id: int, x: float, y: float, dist: float) -> list[GameObject]:
-        _, cx, cy = self.cell(map_id, x, y)
+    def add(self, go: GameObject):
+        self.by_guid[go.guid] = go
+        self.grid[self.cell(go.map, go.x, go.y, go.instance)].append(go)
+
+    def remove(self, go: GameObject):
+        cell = self.grid.get(self.cell(go.map, go.x, go.y, go.instance))
+        if cell and go in cell:
+            cell.remove(go)
+        self.by_guid.pop(go.guid, None)
+        self.pending.discard(go.guid)
+
+    def nearby(self, map_id: int, x: float, y: float, dist: float, instance: int = 0) -> list[GameObject]:
+        _, _, cx, cy = self.cell(map_id, x, y, instance)
         r = int(dist // CELL_SIZE) + 1
         out = []
         for i in range(cx - r, cx + r + 1):
             for j in range(cy - r, cy + r + 1):
-                for go in self.grid.get((map_id, i, j), ()):
+                for go in self.grid.get((map_id, instance, i, j), ()):
                     if go.spawned and (go.x - x) ** 2 + (go.y - y) ** 2 <= dist * dist:
                         out.append(go)
         return out
@@ -201,7 +216,7 @@ class GameObjectManager:
     # ------------------------------------------------------------------ visibilite
     async def update_visibility(self, s: "WorldSession"):
         p = s.player
-        near = self.nearby(p.map, p.x, p.y, self.server.world.visibility)
+        near = self.nearby(p.map, p.x, p.y, self.server.world.visibility, p.instance)
         near_guids = {go.guid for go in near}
         new = [go for go in near if go.guid not in s.visible_gos]
         gone = [g for g in s.visible_gos if g not in near_guids]
@@ -262,7 +277,7 @@ class GameObjectManager:
             if not go.spawned and go.respawn_at and now >= go.respawn_at:
                 go.spawned, go.respawn_at, go.values = True, 0, None
                 for s in self.server.world.online():
-                    if s.player and s.player.map == go.map and \
+                    if s.player and (s.player.map, s.player.instance) == (go.map, go.instance) and \
                             (s.player.x - go.x) ** 2 + (s.player.y - go.y) ** 2 <= self.server.world.visibility ** 2:
                         await self.update_visibility(s)
 

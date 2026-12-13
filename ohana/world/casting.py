@@ -385,12 +385,10 @@ async def consume_charge(s: "WorldSession", item, sid: int):
 
 
 async def teleport_home(s: "WorldSession"):
-    """Pierre de foyer : retour au point de foyer (ici le point de depart de la race)."""
+    """Pierre de foyer : retour au point de foyer (ici le point de depart de la race), meme depuis un donjon
+    ou un autre continent (teleportation lointaine, etape 28)."""
     map_id, _zone, x, y, z = s.bind
-    if map_id != s.player.map:
-        log.info("%s : foyer sur un autre continent, pas encore gere", s.player.name)
-        return
-    await s.teleport_near(x, y, z, s.player.o)
+    await s.server.instances.teleport(s, map_id, x, y, z, s.player.o)
 
 
 # ---------------------------------------------------------------------- fin d'incantation
