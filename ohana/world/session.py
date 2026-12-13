@@ -23,7 +23,7 @@ import unicodedata
 
 from ..auth import srp6
 from ..shared.bytebuf import PacketReader, PacketWriter
-from . import casting, chat, equipment, gossip, loot, mounts, quests, spells, talents, trainers
+from . import casting, chat, equipment, gossip, loot, mounts, quests, spells, talents, trade, trainers
 from .addons import build_addon_info, parse_addons
 from .crypt import HeaderCrypt
 from .opcodes import Opcode, opcode_name
@@ -101,6 +101,7 @@ class WorldSession:
         self.visible_creatures: set[int] = set()    # guids des creatures que je vois
         self.visible_gos: set[int] = set()          # guids des gameobjects que je vois
         self.go_dyn_flags: dict[int, int] = {}      # objets de quete : actives ou non pour moi
+        self.trade = None                           # echange en cours (trade.TradeData)
         self.locale = "enUS"
         self.inventory = Inventory(self)
         self.gossip = None                          # (guid du PNJ, choix du menu affiche)
@@ -178,6 +179,16 @@ class WorldSession:
             Opcode.CMSG_LEARN_TALENT: lambda p: talents.handle_learn_talent(self, p),
             Opcode.CMSG_FORCE_RUN_SPEED_CHANGE_ACK: lambda p: mounts.handle_speed_ack(self, p),
             Opcode.CMSG_GROUP_INVITE: lambda p: self.server.groups.handle_invite(self, p),
+            Opcode.CMSG_INITIATE_TRADE: lambda p: trade.handle_initiate(self, p),
+            Opcode.CMSG_BEGIN_TRADE: lambda p: trade.handle_begin(self, p),
+            Opcode.CMSG_BUSY_TRADE: lambda p: trade.handle_busy(self, p),
+            Opcode.CMSG_IGNORE_TRADE: lambda p: trade.handle_ignore(self, p),
+            Opcode.CMSG_ACCEPT_TRADE: lambda p: trade.handle_accept(self, p),
+            Opcode.CMSG_UNACCEPT_TRADE: lambda p: trade.handle_unaccept(self, p),
+            Opcode.CMSG_CANCEL_TRADE: lambda p: trade.handle_cancel(self, p),
+            Opcode.CMSG_SET_TRADE_ITEM: lambda p: trade.handle_set_item(self, p),
+            Opcode.CMSG_CLEAR_TRADE_ITEM: lambda p: trade.handle_clear_item(self, p),
+            Opcode.CMSG_SET_TRADE_GOLD: lambda p: trade.handle_set_gold(self, p),
             Opcode.CMSG_LOOT_ROLL: lambda p: self.server.group_loot.handle_roll(self, p),
             Opcode.CMSG_LOOT_MASTER_GIVE: lambda p: self.server.group_loot.handle_master_give(self, p),
             Opcode.CMSG_GAMEOBJECT_QUERY: lambda p: self.server.gameobjects.handle_query(self, p),
@@ -255,6 +266,7 @@ class WorldSession:
             log.exception("Erreur avec %s (%s)", self.account or self.ip, self.ip)
         finally:
             if self.player:
+                await trade.cancel(self, trade.TRADE_STATUS_TARGET_LOGOUT, sendback=False)
                 await self.save_player()
                 self.server.auras.by_unit.pop(self.player.guid, None)     # les auras ne sont pas sauvegardees
                 await self.server.world.remove(self)
@@ -621,6 +633,7 @@ class WorldSession:
     async def handle_logout_request(self, p: PacketReader):
         # uint32 0 = deconnexion autorisee, uint8 1 = immediate (pas d'attente de 20 secondes)
         await self.send(Opcode.SMSG_LOGOUT_RESPONSE, struct.pack("<IB", 0, 1))
+        await trade.cancel(self, trade.TRADE_STATUS_TARGET_LOGOUT, sendback=False)
         await self.save_player()
         self.server.auras.by_unit.pop(self.player.guid, None)
         self.casting = None

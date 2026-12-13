@@ -31,7 +31,10 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 19 | Groupes : invitations, liste, chef, cadres de groupe, chat, XP partagée, butin | ✅ |
 | 20 | GameObjects : portes, coffres, chaises, plantes et filons, panneaux, objets de quête | ✅ |
 | 21 | Butin de groupe : jets de dés (besoin, cupidité), besoin avant cupidité, maître du butin | ✅ |
-| 22 | À choisir (échanges, guildes, raids, courrier…) | à venir |
+| 22 | Échanges entre joueurs : objets, argent, double acceptation | ✅ |
+| 23 | Guildes | à venir |
+| 24 | Raids | à venir |
+| 25 | Courrier | à venir |
 
 ## Installation
 
@@ -730,3 +733,25 @@ pour les membres qui ont droit au corps :
 
 **Maître du butin.** À l'ouverture, le maître reçoit `SMSG_LOOT_MASTER_LIST` (les membres qui ont droit au corps) ;
 son client affiche un menu sur l'objet et renvoie `CMSG_LOOT_MASTER_GIVE` (corps, case, destinataire).
+
+## Notes de cours : les échanges
+
+**Le déroulement** (`TradeHandler.cpp` de CMaNGOS) :
+1. A clique « Échanger » sur B : `CMSG_INITIATE_TRADE` (guid de B) ; B reçoit `SMSG_TRADE_STATUS` 1 (*BEGIN_TRADE*).
+2. B accepte : `CMSG_BEGIN_TRADE` ; les deux reçoivent le statut 2 (*OPEN_WINDOW*) et la fenêtre s'ouvre.
+3. Chacun pose des objets (`CMSG_SET_TRADE_ITEM` : case 0-6, sac, case du sac ; `CMSG_CLEAR_TRADE_ITEM`) et de l'argent
+   (`CMSG_SET_TRADE_GOLD`). Le serveur envoie `SMSG_TRADE_STATUS_EXTENDED` : à chacun sa propre offre (0) et celle de
+   l'autre (1) — argent, puis 7 cases de 15 valeurs (objet, modèle, quantité, charges, durabilité…).
+4. Chacun clique « Échanger » : `CMSG_ACCEPT_TRADE` ; l'autre voit le bouton vert (statut 4). Quand les deux ont
+   accepté, le serveur vérifie la place dans les sacs, déplace objets et argent, et envoie le statut 8 (*COMPLETE*).
+
+**Personne ne peut tricher au dernier moment** : toute modification d'une offre annule les deux acceptations
+(statut 7, *BACK_TO_TRADE*). En plus, chaque offre a un numéro de version : le client renvoie, dans
+`CMSG_ACCEPT_TRADE`, la version de l'offre d'en face qu'il a vue. Si elle a changé entre-temps, son acceptation
+ne compte pas.
+
+**Ce qu'on ne peut pas échanger** : un objet lié (« Lié quand ramassé », objet de quête, « Lié quand équipé » déjà
+porté), un objet équipé, un sac en place. La 7e case (« ne sera pas échangé ») sert aux sorts posés sur l'objet
+de l'autre (enchantement, crochetage) : elle est affichée mais pas encore gérée.
+
+**Annulation** : bouton « Annuler », mort, déconnexion, ou plus de 11 mètres entre les deux joueurs.

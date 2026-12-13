@@ -291,6 +291,9 @@ class CombatManager:
         if s.casting:
             from .casting import casting_tick
             await casting_tick(s, now)
+        if s.trade is not None:
+            from .trade import check_distance
+            await check_distance(s)
         if not s.dead and s.attacking and not s.casting:      # on ne frappe pas pendant une incantation
             c = self.creatures.by_guid.get(s.attacking)
             if c is None or c.dead or c.guid not in s.visible_creatures:
@@ -598,6 +601,8 @@ class CombatManager:
     # ------------------------------------------------------------------ mort du joueur
     async def player_die(self, s: "WorldSession", killer: "Creature"):
         s.dead = True
+        from .trade import cancel
+        await cancel(s)                                     # un mort n'echange pas
         await self.stop_attack(s, dead=False)
         from .casting import interrupt
         await interrupt(s)
