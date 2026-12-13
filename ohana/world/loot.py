@@ -21,7 +21,8 @@ LES PAQUETS
 Le corps « scintille » grace au drapeau UNIT_DYNFLAG_LOOTABLE dans UNIT_DYNAMIC_FLAGS.
 
 Les objets de quete (chance negative) ne tombent que si le joueur en a encore besoin.
-Simplifications : pas de conditions, pas de groupe.
+En groupe (etapes 19 et 21) : qui voit quoi depend de la methode de butin, voir group_loot.py.
+Simplification : pas de conditions.
 """
 from __future__ import annotations
 
@@ -54,6 +55,9 @@ class LootItem:
     entry: int
     count: int
     taken: bool = False
+    quality: int = 0                             # en groupe : compare au seuil (etape 21)
+    free: bool = False                           # jet ou tout le monde a passe : objet libre
+    winner: int = 0                              # gagnant du jet dont les sacs etaient pleins
 
 
 @dataclass
@@ -62,6 +66,12 @@ class Loot:
     gold: int = 0
     items: list[LootItem] = field(default_factory=list)
     allowed: set = field(default_factory=set)    # en groupe : tous ceux qui peuvent piller (« chacun pour soi »)
+    method: int | None = None                    # methode de butin du groupe (None = seul)
+    threshold: int = 2                           # seuil de qualite des jets de des
+    looter: int = 0                              # a qui c'est le tour
+    master: int = 0                              # maitre du butin
+    released: bool = False                       # celui dont c'etait le tour a referme la fenetre
+    checked: bool = False                        # les jets ont ete lances (premiere ouverture)
 
     def empty(self) -> bool:
         return not self.gold and all(i.taken for i in self.items)
@@ -154,6 +164,7 @@ async def on_creature_death(s: "WorldSession", c: "Creature", near: list | None 
     owner_s = next((m for m in near if m.player.guid == owner), s)
     c.loot = await s.server.loot.generate(owner_s, t, owner)
     c.loot.allowed = allowed
+    s.server.group_loot.setup(s, c.loot, near)              # methode du groupe, tour, maitre
     if not c.loot.empty():
         await set_lootable(s, c, True)
         log.info("Butin de %s : %d pc, %s", c.entry, c.loot.gold, [(i.entry, i.count) for i in c.loot.items])
@@ -198,14 +209,17 @@ async def handle_loot(s: "WorldSession", p: PacketReader):
 
 
 async def send_loot_window(s: "WorldSession", guid: int, loot: Loot):
-    """SMSG_LOOT_RESPONSE : l'argent et les objets restants (corps ou coffre)."""
+    """SMSG_LOOT_RESPONSE : l'argent et les objets que CE joueur peut voir (corps ou coffre)."""
+    from .group_loot import slot_type
     s.looting = guid
-    items = [i for i in loot.items if not i.taken]
-    data = struct.pack("<QBIB", guid, CLIENT_LOOT_CORPSE, loot.gold, len(items))
+    await s.server.group_loot.on_open(s, guid, loot)       # premiere ouverture : les jets de des
+    me = s.player.guid
+    shown = [(i, slot_type(loot, i, me)) for i in loot.items]
+    shown = [(i, kind) for i, kind in shown if kind is not None]
+    data = struct.pack("<QBIB", guid, CLIENT_LOOT_CORPSE, loot.gold, len(shown))
     mgr = s.server.items
-    for i in items:
-        data += struct.pack("<BIIIIIB", i.slot, i.entry, i.count, mgr.templates[i.entry]["displayid"], 0, 0,
-                            LOOT_SLOT_NORMAL)
+    for i, kind in shown:
+        data += struct.pack("<BIIIIIB", i.slot, i.entry, i.count, mgr.templates[i.entry]["displayid"], 0, 0, kind)
     await s.send(Opcode.SMSG_LOOT_RESPONSE, data)
 
 
@@ -233,8 +247,9 @@ async def handle_autostore_loot_item(s: "WorldSession", p: PacketReader):
     from .equipment import EQUIP_ERR_INVENTORY_FULL, send_error
     slot = p.uint8()
     c = lootable_creature(s, s.looting)
+    from .group_loot import slot_type
     item = next((i for i in c.loot.items if i.slot == slot and not i.taken), None) if c else None
-    if item is None:
+    if item is None or slot_type(c.loot, item, s.player.guid) != LOOT_SLOT_NORMAL:     # jet en cours, maitre...
         return
     inv = s.inventory
     if not inv.can_store(item.entry, item.count):
@@ -254,6 +269,9 @@ async def handle_loot_release(s: "WorldSession", p: PacketReader):
     guid = p.uint64()
     s.looting = 0
     await release(s, guid)
+    obj = lootable_creature(s, guid)
+    if obj is not None and obj.loot.looter == s.player.guid:
+        obj.loot.released = True                     # chacun son tour : les autres peuvent finir
     from .gameobjects import is_go_guid
     if is_go_guid(guid):
         go = s.server.gameobjects.by_guid.get(guid)

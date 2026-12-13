@@ -30,7 +30,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 18 | Montures : compétence Monte, brides, vitesse, descendre de monture | ✅ |
 | 19 | Groupes : invitations, liste, chef, cadres de groupe, chat, XP partagée, butin | ✅ |
 | 20 | GameObjects : portes, coffres, chaises, plantes et filons, panneaux, objets de quête | ✅ |
-| 21 | À choisir (jets de dés, échanges, guildes, raids…) | à venir |
+| 21 | Butin de groupe : jets de dés (besoin, cupidité), besoin avant cupidité, maître du butin | ✅ |
+| 22 | À choisir (échanges, guildes, raids, courrier…) | à venir |
 
 ## Installation
 
@@ -668,8 +669,7 @@ plus haut niveau du groupe trouve la créature grise). Chaque membre proche comp
 
 **Butin.** « Chacun pour soi » : tous les membres proches peuvent piller le corps. « Chacun son tour » : le corps
 revient au membre suivant. L'argent est partagé (`SMSG_LOOT_MONEY_NOTIFY`, « Votre part du butin »), le reste de la
-division revient à celui qui pille. Maître du butin, butin de groupe et besoin avant cupidité demandent les jets de
-dés : ils s'affichent mais se comportent pour l'instant comme « chacun pour soi ».
+division revient à celui qui pille. Les autres méthodes sont expliquées dans les notes de l'étape 21.
 
 **Chat** : `/g` (type 1, `CHAT_MSG_PARTY`) est envoyé à tous les membres en ligne.
 
@@ -704,3 +704,29 @@ compétence. Un coffre vidé disparaît et réapparaît après son délai.
 `GAMEOBJECT_DYN_FLAGS = 1`, calculé pour chaque joueur et recalculé quand ses quêtes ou son sac changent.
 
 **Pas encore** : pièges (type 6), boîtes aux lettres, pêche, transports (bateaux, zeppelins), scripts liés aux objets.
+
+## Notes de cours : le butin de groupe et les jets de dés
+
+**Qui voit quoi.** Dans `SMSG_LOOT_RESPONSE`, chaque objet a un *type de case* : 0 normal (on peut le prendre),
+1 « en vue » (un jet est en cours), 2 maître (le client du maître affiche la liste des membres). Un objet qu'un
+joueur ne doit pas voir n'est pas envoyé du tout. Le serveur calcule ça pour chaque joueur
+(`Loot::GetSlotTypeForSharedLoot`) :
+- *chacun pour soi* : tout est libre pour tous ;
+- *chacun son tour* : seul le membre dont c'est le tour voit le corps ; quand il referme la fenêtre, les autres
+  peuvent prendre ce qui reste ;
+- *butin de groupe* / *besoin avant cupidité* : sous le seuil de qualité, chacun son tour ; au-dessus, jet de dés ;
+- *maître du butin* : sous le seuil, chacun son tour ; au-dessus, seul le maître voit l'objet et le donne.
+
+Par défaut, un nouveau groupe est en *butin de groupe* avec le seuil « inhabituel » (vert), comme dans CMaNGOS.
+
+**Les jets** (`GroupLootRoll`). À la première ouverture du corps, chaque objet au-dessus du seuil lance un jet
+pour les membres qui ont droit au corps :
+- `SMSG_LOOT_START_ROLL` (corps, case, objet, 60 000 ms, choix permis) ouvre la fenêtre de dés ; en *besoin avant
+  cupidité*, « Besoin » est grisé pour qui ne peut pas utiliser l'objet (classe, race, maîtrise) ;
+- `CMSG_LOOT_ROLL` (corps, case, choix : 0 passer, 1 besoin, 2 cupidité) ; `SMSG_LOOT_ROLL` annonce chaque choix ;
+- quand tout le monde a choisi (ou après une minute) : `SMSG_LOOT_ROLL_WON` (le plus haut Besoin, sinon la plus
+  haute Cupidité), et l'objet va directement dans les sacs du gagnant ; si tout le monde passe,
+  `SMSG_LOOT_ALL_PASSED` et l'objet redevient libre.
+
+**Maître du butin.** À l'ouverture, le maître reçoit `SMSG_LOOT_MASTER_LIST` (les membres qui ont droit au corps) ;
+son client affiche un menu sur l'objet et renvoie `CMSG_LOOT_MASTER_GIVE` (corps, case, destinataire).

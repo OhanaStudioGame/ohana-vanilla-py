@@ -30,9 +30,8 @@ EXPERIENCE ET QUETES (Group::RewardGroupAtKill)
   Chaque membre proche compte la creature pour ses quetes.
 
 BUTIN
-  « Chacun pour soi » : tous les membres proches peuvent piller ; « Chacun son tour » : le corps revient au
-  membre suivant. Les autres methodes (maitre du butin, butin de groupe, besoin avant cupidite) demandent les
-  jets de des : elles s'affichent mais se comportent pour l'instant comme « chacun pour soi ».
+  Les membres proches ont droit au corps ; ce que chacun voit depend de la methode de butin (group_loot.py :
+  chacun pour soi, chacun son tour, maitre du butin, butin de groupe, besoin avant cupidite).
   L'argent est partage entre les membres proches (SMSG_LOOT_MONEY_NOTIFY : « Votre part du butin est de... »).
 
 Simplification : les groupes sont en memoire. Ils survivent a une deconnexion (on revient dans son groupe),
@@ -86,7 +85,7 @@ class Group:
         self.members: list[tuple[int, str]] = []      # (guid, nom), le chef en premier
         self.invites: set[int] = set()
         self.created = False
-        self.loot_method, self.looter, self.threshold = FREE_FOR_ALL, 0, 2
+        self.loot_method, self.looter, self.threshold = 3, 0, 2      # par defaut : butin de groupe, seuil vert
         self.next_looter = 0                           # pour « chacun son tour »
         self.leader_name = leader.player.name
 
@@ -439,9 +438,4 @@ class GroupManager:
         g = self.group_of(s)
         if g is None:
             return s.player.guid, {s.player.guid}
-        if g.loot_method == ROUND_ROBIN:
-            guids = [m.player.guid for m in near]
-            owner = guids[g.next_looter % len(guids)]
-            g.next_looter += 1
-            return owner, {owner}
-        return s.player.guid, {m.player.guid for m in near}
+        return s.player.guid, {m.player.guid for m in near}     # qui voit quoi : group_loot.slot_type

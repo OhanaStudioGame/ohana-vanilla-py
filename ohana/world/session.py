@@ -178,6 +178,8 @@ class WorldSession:
             Opcode.CMSG_LEARN_TALENT: lambda p: talents.handle_learn_talent(self, p),
             Opcode.CMSG_FORCE_RUN_SPEED_CHANGE_ACK: lambda p: mounts.handle_speed_ack(self, p),
             Opcode.CMSG_GROUP_INVITE: lambda p: self.server.groups.handle_invite(self, p),
+            Opcode.CMSG_LOOT_ROLL: lambda p: self.server.group_loot.handle_roll(self, p),
+            Opcode.CMSG_LOOT_MASTER_GIVE: lambda p: self.server.group_loot.handle_master_give(self, p),
             Opcode.CMSG_GAMEOBJECT_QUERY: lambda p: self.server.gameobjects.handle_query(self, p),
             Opcode.CMSG_GAMEOBJ_USE: lambda p: self.server.gameobjects.handle_use(self, p),
             Opcode.CMSG_PAGE_TEXT_QUERY: lambda p: self.server.gameobjects.handle_page_text_query(self, p),

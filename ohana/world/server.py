@@ -22,6 +22,7 @@ from .items import ItemManager
 from .loot import LootGenerator
 from .quests import QuestManager
 from .gameobjects import GameObjectManager
+from .group_loot import GroupLoot
 from .groups import GroupManager
 from .trainers import TrainerData
 from .session import WorldSession
@@ -52,6 +53,7 @@ class WorldServer:
         self.trainers = TrainerData(self)
         self.groups = GroupManager(self)
         self.gameobjects = GameObjectManager(self)
+        self.group_loot = GroupLoot(self)
 
     def uptime_ms(self) -> int:
         """Horloge du serveur en millisecondes (utilisee dans les paquets de mouvement)."""
