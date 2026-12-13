@@ -27,6 +27,7 @@ from .guilds import GuildManager
 from .mail import MailManager
 from .auction import AuctionManager
 from .instances import InstanceManager
+from .duel import DuelManager
 from .groups import GroupManager
 from .trainers import TrainerData
 from .session import WorldSession
@@ -63,6 +64,7 @@ class WorldServer:
         self.mail = MailManager(self)
         self.auctions = AuctionManager(self)
         self.instances = InstanceManager(self)
+        self.duels = DuelManager(self)
 
     def uptime_ms(self) -> int:
         """Horloge du serveur en millisecondes (utilisee dans les paquets de mouvement)."""

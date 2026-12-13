@@ -42,6 +42,7 @@ class World:
     async def remove(self, s: "WorldSession"):
         if s.player is None or s.player.guid not in self.sessions:
             return
+        await self.server.duels.on_leave(s)             # etape 29 : partir = fuir le duel
         del self.sessions[s.player.guid]
         self.server.instances.on_leave(s)
         for guid in list(s.visible):

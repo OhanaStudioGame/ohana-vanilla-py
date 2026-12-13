@@ -70,6 +70,7 @@ E_SCHOOL_DAMAGE, E_DUMMY, E_TELEPORT, E_APPLY_AURA, E_HEAL = 2, 3, 5, 6, 10
 E_WEAPON_DAMAGE_NOSCHOOL, E_WEAPON_PERCENT, E_WEAPON_DAMAGE = 17, 31, 58
 E_SCRIPT, E_ATTACK, E_ADD_COMBO, E_NORMALIZED_WEAPON = 77, 78, 80, 121
 E_OPEN_LOCK = 33
+E_DUEL = 83                                  # « Duel » (sort 7266) : plante le drapeau, envoie la demande
 WEAPON_EFFECTS = (E_WEAPON_DAMAGE_NOSCHOOL, E_WEAPON_PERCENT, E_WEAPON_DAMAGE, E_NORMALIZED_WEAPON)
 # Auras periodiques
 A_PERIODIC_DAMAGE, A_PERIODIC_HEAL = 3, 8
@@ -91,6 +92,7 @@ SPELL_FAILED_NO_COMBO_POINTS, SPELL_FAILED_NO_POWER, SPELL_FAILED_OUT_OF_RANGE =
 SPELL_FAILED_SPELL_IN_PROGRESS, SPELL_FAILED_TARGETS_DEAD, SPELL_FAILED_TARGET_FRIENDLY = 0x61, 0x65, 0x6B
 SPELL_FAILED_BAD_IMPLICIT_TARGETS = 0x09
 SPELL_FAILED_AFFECTING_COMBAT = 0x00
+SPELL_FAILED_NO_DUELING, SPELL_FAILED_TARGET_DUELING = 0x47, 0x68
 
 TARGET_FLAG_UNIT = 0x0002
 TARGET_FLAG_OBJECT, TARGET_FLAG_LOCKED = 0x0800, 0x4000
@@ -235,6 +237,15 @@ def resolve_target(s: "WorldSession", row, target_guid: int):
     """La cible du sort selon ses effets : un ennemi, un allie (joueur), ou soi-meme. -> (cible, erreur)."""
     me = ("player", s)
     if is_hostile_spell(row):
+        other = s.server.world.sessions.get(target_guid)
+        if other is not None and other.player is not None:          # un joueur : seulement en duel (etape 29)
+            if other is s or target_guid not in s.visible:
+                return None, SPELL_FAILED_BAD_TARGETS
+            if other.dead:
+                return None, SPELL_FAILED_TARGETS_DEAD
+            if not s.server.duels.can_attack(s, other):
+                return None, SPELL_FAILED_TARGET_FRIENDLY
+            return ("player", other), 0
         c = s.server.world.creatures.by_guid.get(target_guid)
         if c is None or target_guid not in s.visible_creatures or c.values is None:
             return None, SPELL_FAILED_BAD_IMPLICIT_TARGETS
@@ -246,7 +257,8 @@ def resolve_target(s: "WorldSession", row, target_guid: int):
         return ("creature", c), 0
     if any(row[S_TARGET_A + i] in T_FRIEND for i in range(3) if row[S_EFFECT + i]):
         other = s.server.world.sessions.get(target_guid)
-        if other is not None and other.player is not None and other is not s:
+        if other is not None and other.player is not None and other is not s \
+                and not s.server.duels.can_attack(s, other):       # pas de soin sur son adversaire : sur soi
             return ("player", other), 0
     return me, 0
 
@@ -305,6 +317,8 @@ async def start_cast(s: "WorldSession", sid: int, target_guid: int, item=None, g
                 if go.loot is not None and go.looter not in (0, s.player.guid):
                     return 0x15                             # SPELL_FAILED_CHEST_IN_USE
                 error = s.server.gameobjects.check_lock(s, go, row[S_MISC + i])
+    elif any(row[S_EFFECT + i] == E_DUEL for i in range(3)):
+        target, error = s.server.duels.check_request(s, target_guid)
     else:
         target, error = resolve_target(s, row, target_guid)
     if error:
@@ -322,8 +336,8 @@ async def start_cast(s: "WorldSession", sid: int, target_guid: int, item=None, g
     # Frappe heroique, Attaque du raptor : le sort remplace le prochain coup de l'attaque automatique
     if row[S_ATTR] & SPELL_ATTR_ON_NEXT_SWING:
         s.next_swing = sid
-        if target[0] == "creature" and s.attacking != target[1].guid:
-            await combat.handle_attack_swing(s, PacketReader(struct.pack("<Q", target[1].guid)))
+        if target[0] in ("creature", "player") and target[1] is not s and s.attacking != unit_guid(target):
+            await combat.handle_attack_swing(s, PacketReader(struct.pack("<Q", unit_guid(target))))
         log.info("%s prepare %s pour le prochain coup", s.player.name, name(s, sid))
         return 0
 
@@ -407,6 +421,10 @@ async def casting_tick(s: "WorldSession", now: float):
         if not unit_alive(cast.target):
             await cast_result(s, cast.spell, SPELL_FAILED_TARGETS_DEAD)
             return
+        if cast.target[0] == "player" and cast.target[1] is not s and is_hostile_spell(row) \
+                and not s.server.duels.can_attack(s, cast.target[1]):      # le duel s'est termine entre-temps
+            await cast_result(s, cast.spell, SPELL_FAILED_TARGET_FRIENDLY)
+            return
         if not in_range(s, row, cast.target):
             await cast_result(s, cast.spell, SPELL_FAILED_OUT_OF_RANGE)
             return
@@ -484,7 +502,8 @@ async def apply_effects(s: "WorldSession", sid: int, row, target: tuple, weapon_
             continue
         tgt = me if row[S_TARGET_A + i] in T_SELF else target
         value = effect_value(row, i, pl.level) + int(as_float(row[S_PER_COMBO + i]) * combo)
-        if effect == E_SCHOOL_DAMAGE and tgt[0] == "creature":
+        hostile = tgt[0] == "creature" or (tgt[0] == "player" and tgt[1] is not s)
+        if effect == E_SCHOOL_DAMAGE and (tgt[0] == "creature" or (hostile and is_hostile_spell(row))):
             await spell_damage(s, sid, row, tgt, value)
         elif effect == E_HEAL or (effect == E_SCRIPT and row[S_TARGET_A + i] in T_FRIEND):
             await spell_heal(s, sid, tgt, value)
@@ -500,34 +519,37 @@ async def apply_effects(s: "WorldSession", sid: int, row, target: tuple, weapon_
             await teleport_home(s)
         elif effect == E_OPEN_LOCK and tgt[0] == "gameobject":
             await s.server.gameobjects.open(s, tgt[1], row[S_MISC + i])
-        elif effect == E_ADD_COMBO and tgt[0] == "creature":
+        elif effect == E_DUEL and tgt[0] == "player":
+            await s.server.duels.request(s, tgt[1], row[S_MISC + i])
+        elif effect == E_ADD_COMBO and hostile:
             combo_gain = max(1, value)                      # donne apres le coup, s'il touche
         elif effect not in (E_DUMMY, E_SCRIPT):
             log.info("   effet %d de %s : pas encore gere", effect, name(s, sid))
     hit = True
-    if has_weapon and target[0] == "creature":
+    enemy = target[0] == "creature" or (target[0] == "player" and target[1] is not s and is_hostile_spell(row)
+                                        and not any(row[S_EFFECT + i] == E_DUEL for i in range(3)))
+    if has_weapon and enemy:
         hit = await weapon_damage(s, sid, target, weapon_bonus, weapon_pct)
-    if combo_gain and hit and not target[1].dead:
-        await add_combo_points(s, target[1].guid, combo_gain)
+    if combo_gain and hit and unit_alive(target):
+        await add_combo_points(s, unit_guid(target), combo_gain)
     if combo:
         await add_combo_points(s, 0, 0)                     # coup de grace : les points de combo sont depenses
     for who, idx in aura_effects.items():
         tgt = me if who == "self" else target
         if unit_alive(tgt):
             await s.server.auras.apply(s, sid, row, tgt, idx)
-    if target[0] == "creature" and not target[1].dead:
+    if enemy and unit_alive(target):
         await combat.enter_combat(s)
 
 
 async def spell_damage(s: "WorldSession", sid: int, row, target: tuple, amount: int):
-    c = target[1]
     crit = random.random() < SPELL_CRIT_CHANCE
     if crit:
         amount = int(amount * 1.5)
-    if c.evading:
+    if target[0] == "creature" and target[1].evading:
         amount = 0
-    await send_damage_log(s, sid, row[S_SCHOOL], c.guid, amount, crit)
-    await s.server.combat.damage_creature(s, c, amount)
+    await send_damage_log(s, sid, row[S_SCHOOL], unit_guid(target), amount, crit)
+    await s.server.combat.damage_unit(s, target, amount)
 
 
 async def send_damage_log(s: "WorldSession", sid: int, school: int, target_guid: int, amount: int, crit: bool,
@@ -535,8 +557,11 @@ async def send_damage_log(s: "WorldSession", sid: int, school: int, target_guid:
     data = pack_guid(target_guid) + pack_guid(attacker or s.player.guid)
     data += struct.pack("<IIBIiBBII", sid, amount, school, 0, 0, 0, 0, 0, 0x2 if crit else 0) + b"\x00"
     c = s.server.world.creatures.by_guid.get(target_guid)
+    victim = s.server.world.sessions.get(target_guid)
     if c is not None:
         await s.server.combat.to_creature_viewers(c, Opcode.SMSG_SPELLNONMELEEDAMAGELOG, data)
+    elif victim is not None and victim is not s:                    # un joueur (duel) : ceux qui le voient
+        await s.server.world.send_to_viewers(victim, Opcode.SMSG_SPELLNONMELEEDAMAGELOG, data, include_self=True)
     else:
         await s.send(Opcode.SMSG_SPELLNONMELEEDAMAGELOG, data)
 
@@ -569,7 +594,7 @@ def weapon_speed_and_damage(s: "WorldSession", normalized: bool) -> tuple[int, i
 async def weapon_damage(s: "WorldSession", sid: int, target: tuple, bonus: int, pct: int) -> bool:
     """Attaque pernicieuse & co : degats de l'arme + puissance d'attaque + bonus du sort."""
     from .combat import attack_power
-    pl, c = s.player, target[1]
+    pl = s.player
     row = spell_row(s, sid)
     normalized = any(row[S_EFFECT + i] == E_NORMALIZED_WEAPON for i in range(3))
     mn, mx, speed = weapon_speed_and_damage(s, normalized)
@@ -577,21 +602,20 @@ async def weapon_damage(s: "WorldSession", sid: int, target: tuple, bonus: int, 
     amount = max(1, int(base * pct / 100 + bonus))
     amount, hit_info, _state = roll_hit(amount)
     crit = bool(hit_info & 0x80)
-    if c.evading:
+    if target[0] == "creature" and target[1].evading:
         amount = 0
-    await send_damage_log(s, sid, 0, c.guid, amount, crit)
-    await s.server.combat.damage_creature(s, c, amount)
+    await send_damage_log(s, sid, 0, unit_guid(target), amount, crit)
+    await s.server.combat.damage_unit(s, target, amount)
     return amount > 0
 
 
-async def cast_on_next_swing(s: "WorldSession", c) -> bool:
+async def cast_on_next_swing(s: "WorldSession", target: tuple) -> bool:
     """Appele par le combat au moment du coup : si on a assez de rage, le sort remplace le coup."""
     sid, s.next_swing = s.next_swing, 0
     row = spell_row(s, sid)
     ptype, cost = power_cost(row)
     if cost and s.player.values.get(POWER_FIELD.get(ptype, F.UNIT_FIELD_POWER1)) < cost:
         return False
-    target = ("creature", c)
     await pay_and_cooldown(s, sid, row)
     await send_spell_go(s, sid, target)
     log.info("%s : %s au lieu du coup normal", s.player.name, name(s, sid))
@@ -641,7 +665,8 @@ class AuraManager:
 
     async def apply(self, s: "WorldSession", sid: int, row, target: tuple, idx: list[int]):
         guid = unit_guid(target)
-        positive = target[0] == "player"
+        # positive : un buff (icone en haut) ; negative : un debuff (sur une creature, ou un adversaire en duel)
+        positive = target[0] == "player" and (target[1] is s or not is_hostile_spell(row))
         entry = self.by_unit.setdefault(guid, (target, []))
         auras = entry[1]
         dur = duration_ms(s, row)
@@ -755,6 +780,8 @@ class AuraManager:
             await server.world.send_to_viewers(target[1], Opcode.SMSG_PERIODICAURALOG, data, include_self=True)
             if aura_type == A_PERIODIC_HEAL:
                 await server.combat.heal_player(target[1], amount)
+            elif aura_type == A_PERIODIC_DAMAGE:                    # un poison, une Corruption en duel
+                await server.combat.damage_player(target[1], amount, attacker=caster)
 
 
     async def regen(self, s: "WorldSession", aura_type: int, amount: int):

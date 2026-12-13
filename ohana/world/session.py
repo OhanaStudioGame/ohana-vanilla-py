@@ -131,6 +131,7 @@ class WorldSession:
         self.vendor = None                          # (guid du PNJ, articles de la boutique ouverte)
         self.opcode = 0                             # opcode du paquet en cours de traitement
         self.transfer = None                        # teleportation lointaine en cours (etape 28)
+        self.duel = None                            # duel en cours ou demande (etape 29, duel.Duel)
         self._last_vis_check = (0.0, None)
         self.handlers = {
             Opcode.CMSG_PING: self.handle_ping,
@@ -182,6 +183,8 @@ class WorldSession:
             Opcode.CMSG_GROUP_INVITE: lambda p: self.server.groups.handle_invite(self, p),
             Opcode.CMSG_BANKER_ACTIVATE: lambda p: bank.handle_banker_activate(self, p),
             Opcode.CMSG_AREATRIGGER: lambda p: self.server.instances.handle_area_trigger(self, p),
+            Opcode.CMSG_DUEL_ACCEPTED: lambda p: self.server.duels.handle_accepted(self, p),
+            Opcode.CMSG_DUEL_CANCELLED: lambda p: self.server.duels.handle_cancelled(self, p),
             Opcode.MSG_MOVE_WORLDPORT_ACK: self.handle_worldport_ack,
             Opcode.CMSG_RESET_INSTANCES: lambda p: self.server.instances.handle_reset_instances(self, p),
             Opcode.CMSG_BUY_BANK_SLOT: lambda p: bank.handle_buy_bank_slot(self, p),

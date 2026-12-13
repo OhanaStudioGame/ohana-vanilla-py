@@ -38,7 +38,7 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 26 | Hôtel des ventes : vendre, chercher, enchérir, achat immédiat, annuler, courrier | ✅ |
 | 27 | Banque : 24 cases, sacs de banque à acheter, rangement automatique | ✅ |
 | 28 | Instances de donjons : téléportation lointaine, portes de donjon, une copie par groupe, réinitialisation | ✅ |
-| 29 | JcJ : duels | à venir |
+| 29 | JcJ : duels : demande, compte à rebours, combat joueur contre joueur, victoire, abandon, fuite | ✅ |
 | 30 | JcJ : champs de bataille | à venir |
 
 ## Installation
@@ -141,6 +141,7 @@ ohana/
     auction.py         l'hôtel des ventes : vendre, enchérir, achat immédiat
     bank.py            la banque : cases, sacs de banque, rangement automatique
     instances.py       les donjons : portes, copies par groupe, réinitialisation
+    duel.py            les duels : drapeau, compte à rebours, qui peut frapper qui, fin du duel
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -947,3 +948,34 @@ enfin d'un donjon ou d'un autre continent. On se reconnecte dans sa copie si ell
 **Pour tester** : `.donjon` liste les donjons, `.donjon mortemines` mène à l'entrée (avec les conditions de la
 porte, sauf pour un MJ), `.instance` donne le numéro de la copie et qui y est lié, `.tp <carte> <x> <y> <z>`
 téléporte n'importe où (`.gps` donne la position actuelle).
+
+## Notes de cours : les duels
+
+**La demande est un sort.** `/duel` lance le sort 7266 « Duel » sur un joueur. Son effet 83 (`SPELL_EFFECT_DUEL`)
+fait apparaître un objet du décor, le drapeau de duel (gameobject 21680, la colonne « divers » de l'effet), à
+mi-chemin entre les deux joueurs. Les deux reçoivent `SMSG_DUEL_REQUESTED (drapeau, demandeur)` et leur champ
+public `PLAYER_DUEL_ARBITER` prend le GUID du drapeau. Refus : déjà en duel (`SPELL_FAILED_TARGET_DUELING`), ou
+pas de duel ici (`SPELL_FAILED_NO_DUELING`) : dans un donjon, ou dans une zone sans le drapeau 0x40 dans
+`AreaTable.dbc`, comme les capitales.
+
+**Accepter, refuser.** `CMSG_DUEL_ACCEPTED` → `SMSG_DUEL_COUNTDOWN (3000)` aux deux. Trois secondes plus tard,
+`PLAYER_DUEL_TEAM` vaut 1 chez le demandeur et 2 chez l'autre. C'est ce champ qui rend l'adversaire attaquable
+chez le client : même drapeau, équipe différente, c'est un ennemi. `CMSG_DUEL_CANCELLED` avant le début annule
+la demande (`SMSG_DUEL_COMPLETE 0`, sans gagnant) ; pendant le duel, c'est `/abandon`, et on a perdu.
+
+**Joueur contre joueur.** Jusqu'ici, on ne frappait que des créatures. Une cible est maintenant `("creature", c)`
+ou `("player", session)`, partout : attaque automatique (`combat.attack_target`, `player_hit`), sorts hostiles
+(`casting.resolve_target`), dégâts d'arme, points de combo, dégâts dans le temps. Un seul arbitre décide si un
+joueur peut en frapper un autre : `duels.can_attack(a, b)`, vrai seulement en duel l'un contre l'autre, après le
+compte à rebours. Il est vérifié avant chaque coup, à la fin de chaque incantation et à chaque dégât : une Boule
+de feu lancée pendant le duel et qui arrive après la fin ne fait rien. Les champs de bataille (étape 30)
+n'auront qu'à élargir cet arbitre.
+
+**La fin.** Le coup qui devrait tuer laisse 1 point de vie : le perdant supplie (`SMSG_EMOTE 20`). S'éloigner
+à plus de 50 m du drapeau envoie `SMSG_DUEL_OUTOFBOUNDS` : 10 secondes pour revenir à moins de 40 m
+(`SMSG_DUEL_INBOUNDS`), sinon c'est une fuite, comme se déconnecter ou changer de carte. Mourir d'autre chose
+(un monstre) interrompt le duel, sans gagnant. Puis `SMSG_DUEL_COMPLETE (1)` aux deux et
+`SMSG_DUEL_WINNER (0 gagné / 1 fui, gagnant, perdant)` à tous ceux qui voient le perdant : « X a vaincu Y en
+duel ». Le drapeau disparaît, les debuffs que chacun a posés sur l'autre sont retirés, les points de combo sur
+l'adversaire sont perdus et les deux champs reviennent à 0.
+

@@ -35,6 +35,8 @@ class GameData:
         # Cartes et declencheurs de zone (etape 28) : donjons, raids, champs de bataille
         self.maps = DBCFile(p / "Map.dbc")
         self.area_triggers = DBCFile(p / "AreaTrigger.dbc")
+        # Zones (etape 29) : ou les duels sont permis (drapeau 0x40), les capitales...
+        self.areas = DBCFile(p / "AreaTable.dbc")
         # Factions (etape 12) : qui est hostile a qui
         self.faction_templates = DBCFile(p / "FactionTemplate.dbc")
         # Sorts (etape 15) : portee, temps d'incantation, duree
@@ -58,6 +60,10 @@ class GameData:
 
     def instanced_maps(self) -> set[int]:
         return {r[0] for r in self.maps if r[2] in (self.MAP_INSTANCE, self.MAP_RAID)}
+
+    # AreaTable.dbc : 0 = id, 1 = carte, 2 = zone parente, 3 = bit d'exploration, 4 = drapeaux, 11+ = noms
+    def area_flags(self, area_id: int) -> int | None:
+        return self.areas.uint(area_id, 4) if self.areas.get(area_id) else None
 
     # AreaTrigger.dbc : 0 = id, 1 = carte, 2-4 = x y z, 5 = rayon, 6-9 = boite (longueur, largeur, hauteur, orientation)
     def area_trigger(self, trigger_id: int):

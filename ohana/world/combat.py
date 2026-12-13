@@ -180,7 +180,8 @@ class CombatManager:
         await self.server.group_loot.tick(now)
         await self.server.mail.tick(now)                   # lettres retardees qui arrivent
         await self.server.auctions.tick(now)
-        await self.server.instances.tick(now)              # instances vides detruites, joueurs a renvoyer               # ventes terminees             # jets de des termines au bout d'une minute            # portes qui se referment, coffres qui reapparaissent
+        await self.server.instances.tick(now)
+        await self.server.duels.tick(now)                  # compte a rebours, joueurs qui s'eloignent du drapeau              # instances vides detruites, joueurs a renvoyer               # ventes terminees             # jets de des termines au bout d'une minute            # portes qui se referment, coffres qui reapparaissent
         for s in self.world.online():
             await self.player_tick(s, now, dt)
         for guid in list(self.active):
@@ -255,8 +256,8 @@ class CombatManager:
     # ------------------------------------------------------------------ paquets du joueur
     async def handle_attack_swing(self, s: "WorldSession", p: PacketReader):
         guid = p.uint64()
-        c = self.creatures.by_guid.get(guid)
-        if c is None or c.dead or c.values is None or guid not in s.visible_creatures or s.dead:
+        target = self.attack_target(s, guid)
+        if target is None or s.dead:
             await s.send(Opcode.SMSG_ATTACKSWING_CANT_ATTACK, b"")
             return
         from .mounts import dismount, is_mounted
@@ -266,7 +267,7 @@ class CombatManager:
         await self.world.send_to_viewers(s, Opcode.SMSG_ATTACKSTART, struct.pack("<QQ", s.player.guid, guid),
                                          include_self=True)
         await self.enter_combat(s)
-        log.info("%s attaque %s", s.player.name, self.creature_name(c, s))
+        log.info("%s attaque %s", s.player.name, self.unit_name(target, s))
 
     async def handle_attack_stop(self, s: "WorldSession", p: PacketReader):
         await self.stop_attack(s, dead=False)
@@ -283,6 +284,24 @@ class CombatManager:
         if await self.set_unit_flag(s.player.values, F.UNIT_FLAG_IN_COMBAT, True):
             await self.update_player(s, [F.UNIT_FIELD_FLAGS], [F.UNIT_FIELD_FLAGS])
 
+    def attack_target(self, s: "WorldSession", guid: int):
+        """La cible d'une attaque : ("creature", c) ou ("player", autre session) si on a le droit de la frapper
+        (etape 29 : un joueur seulement en duel avec nous), sinon None."""
+        c = self.creatures.by_guid.get(guid)
+        if c is not None:
+            if c.dead or c.values is None or guid not in s.visible_creatures:
+                return None
+            return "creature", c
+        other = self.world.sessions.get(guid)
+        if other is None or other is s or other.dead or other.player is None or guid not in s.visible:
+            return None
+        if not self.server.duels.can_attack(s, other):
+            return None
+        return "player", other
+
+    def unit_name(self, target: tuple, s: "WorldSession") -> str:
+        return target[1].player.name if target[0] == "player" else self.creature_name(target[1], s)
+
     def creature_name(self, c: "Creature", s: "WorldSession") -> str:
         names = self.creatures.localized_names(c.entry, s.locale)
         return names[0] if names else str(c.entry)
@@ -298,22 +317,25 @@ class CombatManager:
             from .trade import check_distance
             await check_distance(s)
         if not s.dead and s.attacking and not s.casting:      # on ne frappe pas pendant une incantation
-            c = self.creatures.by_guid.get(s.attacking)
-            if c is None or c.dead or c.guid not in s.visible_creatures:
+            target = self.attack_target(s, s.attacking)
+            if target is None:
+                c = self.creatures.by_guid.get(s.attacking)
                 await self.stop_attack(s, dead=bool(c and c.dead))
             else:
                 s.swing -= dt * 1000
                 if s.swing <= 0:
                     pl = s.player
-                    if distance(pl.x, pl.y, pl.z, c.x, c.y, c.z) <= melee_reach(pl.values, c.values):
+                    o = target[1].player if target[0] == "player" else target[1]
+                    if distance(pl.x, pl.y, pl.z, o.x, o.y, o.z) <= melee_reach(pl.values, o.values):
                         s.notinrange = False
-                        s.swing = await self.player_hit(s, c)
+                        s.swing = await self.player_hit(s, target)
                     elif not s.notinrange:
                         s.notinrange = True
                         await s.send(Opcode.SMSG_ATTACKSWING_NOTINRANGE, b"")
         # Sortie de combat
         in_combat = s.attacking or any(self.creatures.by_guid[g].target == s.player.guid for g in self.active
-                                       if g in self.creatures.by_guid)
+                                       if g in self.creatures.by_guid) \
+            or self.server.duels.attacked_by_opponent(s)
         if in_combat:
             s.combat_until = now + COMBAT_TIMEOUT
         elif now > s.combat_until and s.player.values.get(F.UNIT_FIELD_FLAGS) & F.UNIT_FLAG_IN_COMBAT:
@@ -406,29 +428,66 @@ class CombatManager:
                 return int(t["dmg_min1"]), int(t["dmg_max1"]), t["delay"] or 2000
         return 1, 2, 2000
 
-    async def player_hit(self, s: "WorldSession", c: "Creature") -> float:
+    async def player_hit(self, s: "WorldSession", target: tuple) -> float:
+        """Un coup d'arme de l'attaque automatique, sur une creature ou un joueur (duel)."""
         pl = s.player
+        kind, c = target
+        evading = kind == "creature" and c.evading
         mn, mx, speed = self.weapon(s)
         if pl.values.get(F.UNIT_FIELD_BASEATTACKTIME) != speed:
             pl.values.set_uint32(F.UNIT_FIELD_BASEATTACKTIME, speed)
             await self.update_player(s, [F.UNIT_FIELD_BASEATTACKTIME])
         if s.next_swing:                       # Frappe heroique, Attaque du raptor... remplacent ce coup
             from .casting import cast_on_next_swing
-            if await cast_on_next_swing(s, c):
+            if await cast_on_next_swing(s, target):
                 return speed
         bonus = attack_power(pl.values, pl.cls, pl.level) / 14 * speed / 1000
         damage, hit_info, state = roll_hit(max(1, int(random.uniform(mn, mx) + bonus)))
-        if c.evading:
+        if evading:
             damage, hit_info, state = 0, HITINFO_NORMALSWING2, VICTIMSTATE_EVADES
-        await self.to_creature_viewers(c, Opcode.SMSG_ATTACKERSTATEUPDATE,
-                                       attacker_state_update(pl.guid, c.guid, damage, hit_info, state))
+        victim_guid = c.player.guid if kind == "player" else c.guid
+        data = attacker_state_update(pl.guid, victim_guid, damage, hit_info, state)
+        if kind == "player":
+            await self.world.send_to_viewers(c, Opcode.SMSG_ATTACKERSTATEUPDATE, data, include_self=True)
+        else:
+            await self.to_creature_viewers(c, Opcode.SMSG_ATTACKERSTATEUPDATE, data)
         await self.enter_combat(s)
-        if c.evading:
+        if evading:
             return speed
-        await self.damage_creature(s, c, damage)
+        await self.damage_unit(s, target, damage)
         if damage:
             await self.add_rage(s, damage, dealt=True)
         return speed
+
+    async def damage_unit(self, s: "WorldSession", target: tuple, damage: int):
+        """Degats d'un joueur (coup ou sort) sur une creature ou sur un autre joueur."""
+        if target[0] == "player":
+            await self.damage_player(target[1], damage, attacker=s)
+        elif target[0] == "creature":
+            await self.damage_creature(s, target[1], damage)
+
+    async def damage_player(self, victim: "WorldSession", damage: int, attacker: "WorldSession | None" = None,
+                            killer: "Creature | None" = None):
+        """Degats subis par un joueur. En duel, le coup qui devrait tuer laisse 1 point de vie : duel perdu."""
+        if victim.dead or victim.player is None:
+            return
+        if attacker is not None and not self.server.duels.can_attack(attacker, victim):
+            return                                          # plus en duel (coup ou tic arrive trop tard)
+        v = victim.player.values
+        if attacker is not None:
+            await self.enter_combat(victim)
+        if damage <= 0:
+            return
+        health = max(0, v.get(F.UNIT_FIELD_HEALTH) - damage)
+        duels = self.server.duels
+        lost_duel = health == 0 and attacker is not None and duels.can_attack(attacker, victim)
+        v.set_uint32(F.UNIT_FIELD_HEALTH, 1 if lost_duel else health)
+        await self.update_player(victim, [F.UNIT_FIELD_HEALTH], [F.UNIT_FIELD_HEALTH])
+        await self.add_rage(victim, damage, dealt=False)
+        if lost_duel:
+            await duels.defeated(victim)
+        elif health == 0:
+            await self.player_die(victim, killer if killer is not None else attacker)
 
     async def damage_creature(self, s: "WorldSession", c: "Creature", damage: int):
         """Degats d'un joueur sur une creature (coup ou sort) : aggro, vie, mort."""
@@ -510,13 +569,7 @@ class CombatManager:
         await self.to_creature_viewers(c, Opcode.SMSG_ATTACKERSTATEUPDATE,
                                        attacker_state_update(c.guid, s.player.guid, damage, hit_info, state))
         if damage:
-            v = s.player.values
-            health = max(0, v.get(F.UNIT_FIELD_HEALTH) - damage)
-            v.set_uint32(F.UNIT_FIELD_HEALTH, health)
-            await self.update_player(s, [F.UNIT_FIELD_HEALTH], [F.UNIT_FIELD_HEALTH])
-            await self.add_rage(s, damage, dealt=False)
-            if health == 0:
-                await self.player_die(s, c)
+            await self.damage_player(s, damage, killer=c)
         return speed
 
     async def evade(self, c: "Creature", now: float):
@@ -602,7 +655,9 @@ class CombatManager:
             await self.world.update_creature_visibility(s)
 
     # ------------------------------------------------------------------ mort du joueur
-    async def player_die(self, s: "WorldSession", killer: "Creature"):
+    async def player_die(self, s: "WorldSession", killer):
+        """Mort d'un joueur. `killer` : la creature, ou la session du joueur qui l'a tue."""
+        await self.server.duels.interrupt(s)                # tue par autre chose que son adversaire
         s.dead = True
         from .trade import cancel
         await cancel(s)                                     # un mort n'echange pas
@@ -611,7 +666,8 @@ class CombatManager:
         await interrupt(s)
         await self.server.auras.clear(s.player.guid)
         s.next_swing = 0
-        log.info("%s est tue(e) par %s", s.player.name, self.creature_name(killer, s))
+        who = killer.player.name if hasattr(killer, "player") else self.creature_name(killer, s) if killer else "?"
+        log.info("%s est tue(e) par %s", s.player.name, who)
         now = time.monotonic()
         for guid in list(self.active):
             c = self.creatures.by_guid.get(guid)
