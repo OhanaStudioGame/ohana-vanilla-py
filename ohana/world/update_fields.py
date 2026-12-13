@@ -17,6 +17,8 @@ OBJECT_END = 0x06
 # --- Item (objets)
 ITEM_FIELD_OWNER = OBJECT_END + 0x00             # 2 champs : guid du joueur proprietaire
 ITEM_FIELD_CONTAINED = OBJECT_END + 0x02         # 2 champs : guid du conteneur (le joueur ou un sac)
+ITEM_FIELD_CREATOR = OBJECT_END + 0x04           # 2 champs : « Cree par » (lettre : l'expediteur)
+ITEM_FIELD_ITEM_TEXT_ID = OBJECT_END + 0x27      # texte d'une lettre (etape 25)
 ITEM_FIELD_STACK_COUNT = OBJECT_END + 0x08
 ITEM_FIELD_DURATION = OBJECT_END + 0x09
 ITEM_FIELD_SPELL_CHARGES = OBJECT_END + 0x0A     # 5 champs

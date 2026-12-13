@@ -179,6 +179,16 @@ class WorldSession:
             Opcode.CMSG_LEARN_TALENT: lambda p: talents.handle_learn_talent(self, p),
             Opcode.CMSG_FORCE_RUN_SPEED_CHANGE_ACK: lambda p: mounts.handle_speed_ack(self, p),
             Opcode.CMSG_GROUP_INVITE: lambda p: self.server.groups.handle_invite(self, p),
+            Opcode.CMSG_SEND_MAIL: lambda p: self.server.mail.handle_send(self, p),
+            Opcode.CMSG_GET_MAIL_LIST: lambda p: self.server.mail.handle_get_list(self, p),
+            Opcode.CMSG_ITEM_TEXT_QUERY: lambda p: self.server.mail.handle_item_text(self, p),
+            Opcode.CMSG_MAIL_TAKE_MONEY: lambda p: self.server.mail.handle_take_money(self, p),
+            Opcode.CMSG_MAIL_TAKE_ITEM: lambda p: self.server.mail.handle_take_item(self, p),
+            Opcode.CMSG_MAIL_MARK_AS_READ: lambda p: self.server.mail.handle_mark_read(self, p),
+            Opcode.CMSG_MAIL_RETURN_TO_SENDER: lambda p: self.server.mail.handle_return(self, p),
+            Opcode.CMSG_MAIL_DELETE: lambda p: self.server.mail.handle_delete(self, p),
+            Opcode.CMSG_MAIL_CREATE_TEXT_ITEM: lambda p: self.server.mail.handle_create_text_item(self, p),
+            Opcode.MSG_QUERY_NEXT_MAIL_TIME: lambda p: self.server.mail.handle_next_mail_time(self, p),
             Opcode.CMSG_GUILD_QUERY: lambda p: self.server.guilds.handle_query(self, p),
             Opcode.CMSG_GUILD_INVITE: lambda p: self.server.guilds.handle_invite(self, p),
             Opcode.CMSG_GUILD_ACCEPT: lambda p: self.server.guilds.handle_accept(self, p),
@@ -564,6 +574,7 @@ class WorldSession:
         await self.server.world.add(self)
         await self.server.groups.on_login(self)                # on revient dans son groupe
         await self.server.guilds.on_login(self)                # message du jour, « X s'est connecte »
+        await self.server.mail.on_login(self)                  # « Vous avez du courrier »
         await chat.system_message(self, "Bienvenue sur Ohana Python ! %d joueur(s) en ligne. Tape .aide"
                                   % len(self.server.world.online()))
 

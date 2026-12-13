@@ -24,6 +24,7 @@ from .quests import QuestManager
 from .gameobjects import GameObjectManager
 from .group_loot import GroupLoot
 from .guilds import GuildManager
+from .mail import MailManager
 from .groups import GroupManager
 from .trainers import TrainerData
 from .session import WorldSession
@@ -56,6 +57,7 @@ class WorldServer:
         self.gameobjects = GameObjectManager(self)
         self.group_loot = GroupLoot(self)
         self.guilds = GuildManager(self)
+        self.mail = MailManager(self)
 
     def uptime_ms(self) -> int:
         """Horloge du serveur en millisecondes (utilisee dans les paquets de mouvement)."""
@@ -94,6 +96,7 @@ class WorldServer:
         await self.quests.load()
         await self.gameobjects.load()
         await self.guilds.load()
+        await self.mail.load()
         self.combat.start()
         server = await asyncio.start_server(self.handle_client, host, port)
         log.info("Serveur de monde a l'ecoute sur %s:%d", host, port)

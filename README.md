@@ -34,7 +34,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 22 | Échanges entre joueurs : objets, argent, double acceptation | ✅ |
 | 23 | Guildes : charte et signatures, rangs et droits, chat /guilde et /officier, liste, tabard | ✅ |
 | 24 | Raids : 40 joueurs, sous-groupes, assistants, /raid et /rw, appel, marqueurs, /roll | ✅ |
-| 25 | Courrier | à venir |
+| 25 | Courrier : envoyer, recevoir, objets, argent, contre-remboursement, renvoi, copie | ✅ |
+| 26 | À choisir (hôtel des ventes, banque, instances, PvP…) | à venir |
 
 ## Installation
 
@@ -820,3 +821,29 @@ mini-carte (`MSG_MINIMAP_PING`).
 « de raid » (`QuestFlags & 0x40`), et les objets de quête des autres quêtes ne tombent pas.
 
 **Pas encore** : les instances de raid et leurs sauvegardes (`SMSG_RAID_INSTANCE_INFO` répond une liste vide).
+
+## Notes de cours : le courrier
+
+**La boîte aux lettres** est un gameobject de type 19. Clic droit : le client ouvre la fenêtre et demande
+`CMSG_GET_MAIL_LIST` (guid de la boîte). Chaque action sur le courrier renvoie ce guid : le serveur vérifie qu'on
+est bien devant une boîte (`WorldSession::CheckMailBox`), on ne relève pas son courrier au milieu des bois.
+
+**Envoyer** (`CMSG_SEND_MAIL`) : destinataire, sujet, texte, papier à lettres, un objet joint, de l'argent ou un
+contre-remboursement (jamais les deux). Affranchissement : 30 pc. Refusé à soi-même, à l'autre faction, ou si le
+destinataire a déjà 100 lettres. L'objet quitte les sacs tout de suite ; vers un autre compte, la lettre met
+une heure à arriver (`mail_delivery_delay` dans `config.toml`). Réponse : `SMSG_SEND_MAIL_RESULT` (lettre,
+action, erreur). Le destinataire connecté reçoit `SMSG_RECEIVED_MAIL` et voit l'icône de lettre près de la
+mini-carte ; à la connexion, c'est pareil s'il a du courrier non lu.
+
+**Lire et vider** : `CMSG_MAIL_MARK_AS_READ`, `CMSG_ITEM_TEXT_QUERY` (le texte est rangé à part, dans
+`item_text`), `CMSG_MAIL_TAKE_MONEY`, `CMSG_MAIL_TAKE_ITEM`. Avec un contre-remboursement, on paie en prenant
+l'objet, et l'argent part à l'expéditeur dans une nouvelle lettre. `CMSG_MAIL_RETURN_TO_SENDER` renvoie la lettre
+avec son contenu ; `CMSG_MAIL_DELETE` l'efface (sauf un contre-remboursement, qu'on doit renvoyer).
+« Copier » (`CMSG_MAIL_CREATE_TEXT_ITEM`) met dans les sacs une Lettre (objet 8383) dont
+`ITEM_FIELD_ITEM_TEXT_ID` pointe vers le texte : on peut la relire n'importe où.
+
+**Durée de vie** : 30 jours (3 avec contre-remboursement). Une lettre expirée qui contient un objet ou de
+l'argent revient à l'expéditeur, les autres sont effacées.
+
+**Simplification** : l'objet joint est gardé sous la forme (entrée, quantité) et recréé à l'arrivée ; une
+durabilité entamée ou des charges utilisées ne voyagent pas.

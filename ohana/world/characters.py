@@ -181,6 +181,10 @@ class CharacterDB:
         await asyncio.to_thread(self._run, "DELETE FROM quest_status WHERE owner = ?", (guid,), False)
         await asyncio.to_thread(self._run, "DELETE FROM character_spell WHERE owner = ?", (guid,), False)
         await asyncio.to_thread(self._run, "DELETE FROM petition_sign WHERE playerguid = ?", (guid,), False)
+        try:
+            await asyncio.to_thread(self._run, "DELETE FROM mail WHERE receiver = ?", (guid,), False)
+        except sqlite3.OperationalError:                   # table creee par le courrier (etape 25)
+            pass
         await asyncio.to_thread(self._run, "DELETE FROM characters WHERE guid = ?", (guid,), False)
 
     # ------------------------------------------------------------------ objets

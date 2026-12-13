@@ -64,6 +64,7 @@ class ItemManager:
         self.db = world_db
         self.gamedata = gamedata
         self.templates: dict[int, dict] = {}
+        self.letter_texts: dict[int, int] = {}          # Lettre copiee d'un courrier : numero -> texte (etape 25)
 
     async def load_templates(self, entries):
         missing = [e for e in set(entries) if e and e not in self.templates]
@@ -140,6 +141,8 @@ class ItemManager:
         v.set_float(F.OBJECT_FIELD_SCALE_X, 1.0)
         if entry == 5863:                                       # Charte de guilde : son numero (etape 23)
             v.set_uint32(F.ITEM_FIELD_ENCHANTMENT, low)
+        if low in self.letter_texts:                            # une Lettre : son texte
+            v.set_uint32(F.ITEM_FIELD_ITEM_TEXT_ID, self.letter_texts[low])
         v.set_uint64(F.ITEM_FIELD_OWNER, owner_guid)
         v.set_uint64(F.ITEM_FIELD_CONTAINED, owner_guid)        # range directement sur le joueur (pas dans un sac)
         v.set_uint32(F.ITEM_FIELD_STACK_COUNT, count)
