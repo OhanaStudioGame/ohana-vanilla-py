@@ -80,7 +80,11 @@ class DuelManager:
 
     # ------------------------------------------------------------------ qui peut frapper qui
     def can_attack(self, a: "WorldSession", b: "WorldSession") -> bool:
-        """Deux joueurs ne peuvent se battre qu'en duel l'un contre l'autre, apres le compte a rebours."""
+        """L'arbitre unique joueur contre joueur : en duel l'un contre l'autre (apres le compte a rebours),
+        ou dans le meme champ de bataille, dans deux equipes differentes (etape 30)."""
+        return self.dueling(a, b) or self.server.battlegrounds.can_attack(a, b)
+
+    def dueling(self, a: "WorldSession", b: "WorldSession") -> bool:
         d = a.duel
         return d is not None and d is b.duel and bool(d.started) and a is not b
 

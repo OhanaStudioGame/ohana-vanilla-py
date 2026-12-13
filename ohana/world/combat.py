@@ -63,6 +63,7 @@ AGGRO_CHECK_INTERVAL = 0.5         # on cherche les monstres agressifs autour de
 MAX_CREATURE_ATTACK_RADIUS = 45.0
 NO_AGGRO_UNIT_FLAGS = 0x00000002 | 0x00000100 | 0x02000000    # SPAWNING, IMMUNE_TO_PLAYER, UNINTERACTIBLE
 CREATURE_EXTRA_FLAG_NO_AGGRO_ON_SIGHT = 0x02
+NPC_FLAG_SPIRIT = 0x20 | 0x40                  # gardien / guide des esprits
 
 _spline_id = 0
 
@@ -181,7 +182,8 @@ class CombatManager:
         await self.server.mail.tick(now)                   # lettres retardees qui arrivent
         await self.server.auctions.tick(now)
         await self.server.instances.tick(now)
-        await self.server.duels.tick(now)                  # compte a rebours, joueurs qui s'eloignent du drapeau              # instances vides detruites, joueurs a renvoyer               # ventes terminees             # jets de des termines au bout d'une minute            # portes qui se referment, coffres qui reapparaissent
+        await self.server.duels.tick(now)
+        await self.server.battlegrounds.tick(now)          # files d'attente, parties en cours                  # compte a rebours, joueurs qui s'eloignent du drapeau              # instances vides detruites, joueurs a renvoyer               # ventes terminees             # jets de des termines au bout d'une minute            # portes qui se referment, coffres qui reapparaissent
         for s in self.world.online():
             await self.player_tick(s, now, dt)
         for guid in list(self.active):
@@ -363,6 +365,8 @@ class CombatManager:
             return False
         if t.get("Civilian") or (t["ExtraFlags"] or 0) & CREATURE_EXTRA_FLAG_NO_AGGRO_ON_SIGHT:
             return False
+        if (t.get("NpcFlags") or 0) & NPC_FLAG_SPIRIT:          # gardiens des esprits des champs de bataille
+            return False
         if c.values.get(F.UNIT_FIELD_FLAGS) & NO_AGGRO_UNIT_FLAGS:
             return False
         return self.server.gamedata.is_hostile(c.values.get(F.UNIT_FIELD_FACTIONTEMPLATE),
@@ -480,7 +484,7 @@ class CombatManager:
             return
         health = max(0, v.get(F.UNIT_FIELD_HEALTH) - damage)
         duels = self.server.duels
-        lost_duel = health == 0 and attacker is not None and duels.can_attack(attacker, victim)
+        lost_duel = health == 0 and attacker is not None and duels.dueling(attacker, victim)
         v.set_uint32(F.UNIT_FIELD_HEALTH, 1 if lost_duel else health)
         await self.update_player(victim, [F.UNIT_FIELD_HEALTH], [F.UNIT_FIELD_HEALTH])
         await self.add_rage(victim, damage, dealt=False)
@@ -659,6 +663,7 @@ class CombatManager:
         """Mort d'un joueur. `killer` : la creature, ou la session du joueur qui l'a tue."""
         await self.server.duels.interrupt(s)                # tue par autre chose que son adversaire
         s.dead = True
+        await self.server.battlegrounds.on_death(s, killer)  # scores, drapeau lache
         from .trade import cancel
         await cancel(s)                                     # un mort n'echange pas
         await self.stop_attack(s, dead=False)
@@ -677,6 +682,8 @@ class CombatManager:
     async def handle_repop_request(self, s: "WorldSession", p: PacketReader):
         """« Liberer l'esprit » : version simplifiee, on ressuscite sur place avec la moitie de sa vie."""
         if not s.dead:
+            return
+        if await self.server.battlegrounds.on_repop(s):    # champ de bataille : le gardien des esprits
             return
         s.dead = False
         v = s.player.values

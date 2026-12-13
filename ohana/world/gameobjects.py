@@ -48,6 +48,7 @@ log = logging.getLogger("world")
 HIGHGUID_GAMEOBJECT = 0xF110
 GO_DOOR, GO_BUTTON, GO_QUESTGIVER, GO_CHEST, GO_GENERIC, GO_TRAP, GO_CHAIR = 0, 1, 2, 3, 5, 6, 7
 GO_SPELL_FOCUS, GO_TEXT, GO_GOOBER, GO_MAILBOX = 8, 9, 10, 19
+GO_FLAGSTAND, GO_FLAGDROP = 24, 26
 GO_STATE_ACTIVE, GO_STATE_READY = 0, 1
 GO_FLAG_IN_USE, GO_FLAG_LOCKED, GO_FLAG_NO_INTERACT = 0x01, 0x02, 0x10
 GO_DYNFLAG_ACTIVATE = 0x01
@@ -79,6 +80,7 @@ class GameObject:
     start_state: int = GO_STATE_READY
     anim: int = 100
     instance: int = 0                     # copie de donjon (etape 28)
+    db_guid: int = 0                      # guid de la table gameobject pour une copie (etape 30)
     values: UpdateValues | None = field(default=None, repr=False)
     spawned: bool = True
     respawn_at: float = 0.0
@@ -373,6 +375,8 @@ class GameObjectManager:
             await s.send(Opcode.SMSG_GAMEOBJECT_PAGETEXT, struct.pack("<Q", guid))
         elif kind == GO_GOOBER:
             await self.use_goober(s, go, t)
+        elif kind in (GO_FLAGSTAND, GO_FLAGDROP):           # drapeaux du Goulet des Warsong (etape 30)
+            await self.server.battlegrounds.use_flag(s, go)
 
     async def sit(self, s: "WorldSession", go: GameObject, t: dict):
         """Chaise : on s'installe sur la place la plus proche (data0 places, data1 hauteur)."""

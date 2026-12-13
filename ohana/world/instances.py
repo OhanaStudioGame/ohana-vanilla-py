@@ -97,7 +97,8 @@ class InstanceManager:
 
     # ------------------------------------------------------------------ creation / destruction
     def is_instanced(self, map_id: int) -> bool:
-        return map_id in self.server.world.creatures.instanced_maps
+        """Un donjon ou un raid (les champs de bataille ont leurs propres instances, voir battleground.py)."""
+        return self.server.gamedata.map_type(map_id) in (MAP_INSTANCE, MAP_RAID)
 
     def create(self, map_id: int, owner) -> Instance:
         inst = Instance(self.next_id, map_id, owner, empty_since=time.monotonic())
@@ -109,7 +110,7 @@ class InstanceManager:
             cm.add(c)
             inst.creatures.append(c)
         for tpl in gm.instance_spawns.get(map_id, ()):
-            go = dataclasses.replace(tpl, spawn_id=self._go_low(), instance=inst.id, values=None)
+            go = dataclasses.replace(tpl, spawn_id=self._go_low(), instance=inst.id, values=None, db_guid=tpl.spawn_id)
             gm.add(go)
             inst.gameobjects.append(go)
         self.instances[inst.id] = inst
@@ -225,6 +226,8 @@ class InstanceManager:
         if at is None or (not self.in_trigger(at, pl) and s.gmlevel == 0):
             log.debug("%s : declencheur %d hors de portee", pl.name, trigger_id)
             return
+        if await self.server.battlegrounds.on_area_trigger(s, trigger_id):    # capture du drapeau, sortie
+            return
         row = self.triggers.get(trigger_id)
         if row is None:                                 # declencheur de quete, d'auberge... pas une porte
             return
@@ -271,8 +274,8 @@ class InstanceManager:
     async def teleport(self, s: "WorldSession", map_id: int, x: float, y: float, z: float, o: float) -> bool:
         """Teleportation vers n'importe quelle carte : choisit l'instance si la carte est instanciee."""
         pl = s.player
-        instance = 0
-        if self.is_instanced(map_id):
+        instance = pl.instance if map_id == pl.map else 0      # meme carte : on reste dans sa copie
+        if self.is_instanced(map_id) and map_id != pl.map:
             inst = self.bound(s, map_id)
             if not await self.can_enter(s, map_id, inst):
                 return False
@@ -309,12 +312,14 @@ class InstanceManager:
             return
         self._last = t
         for inst in list(self.instances.values()):
+            if not self.is_instanced(inst.map):            # champ de bataille : il gere sa fin lui-meme
+                continue
             if not inst.players and t - inst.empty_since >= self.unload_delay:
                 self.destroy(inst)
         # Joueurs dans une instance qui n'est plus la leur : 60 secondes, puis retour au foyer
         for s in self.server.world.online():
             pl = s.player
-            if pl is None or not pl.instance or s.transfer is not None:
+            if pl is None or not pl.instance or s.transfer is not None or not self.is_instanced(pl.map):
                 continue
             inst = self.instances.get(pl.instance)
             allowed = inst is not None and (s.gmlevel > 0 or self.bound(s, pl.map) is inst)

@@ -26,6 +26,8 @@ visibility_distance = 100              # metres : au-dela, les joueurs ne se voi
 guild_charter_signatures = 9           # signatures pour fonder une guilde (0 = seul, pour tester)
 mail_delivery_delay = 3600             # secondes avant l'arrivee d'une lettre avec objet vers un autre compte
 instance_unload_delay = 1800           # secondes : une copie de donjon vide est detruite (monstres neufs ensuite)
+battleground_start_delay = 120         # secondes de preparation avant l'ouverture des portes
+battleground_min_players = 0           # joueurs par camp pour lancer une partie (0 = celui de la base ; 1 pour tester)
 
 [log]
 level = "INFO"             # DEBUG pour voir chaque connexion

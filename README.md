@@ -39,7 +39,7 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 27 | Banque : 24 cases, sacs de banque à acheter, rangement automatique | ✅ |
 | 28 | Instances de donjons : téléportation lointaine, portes de donjon, une copie par groupe, réinitialisation | ✅ |
 | 29 | JcJ : duels : demande, compte à rebours, combat joueur contre joueur, victoire, abandon, fuite | ✅ |
-| 30 | JcJ : champs de bataille | à venir |
+| 30 | JcJ : champs de bataille : file d'attente, Goulet des Warsong (drapeaux, scores, gardien des esprits, marques d'honneur) | ✅ |
 
 ## Installation
 
@@ -142,6 +142,7 @@ ohana/
     bank.py            la banque : cases, sacs de banque, rangement automatique
     instances.py       les donjons : portes, copies par groupe, réinitialisation
     duel.py            les duels : drapeau, compte à rebours, qui peut frapper qui, fin du duel
+    battleground.py    les champs de bataille : file d'attente, parties, Goulet des Warsong
     session.py         une connexion : poignée de main, écran des personnages
     server.py          le serveur, son inscription dans realmlist
     __main__.py        point d'entrée : python -m ohana.world
@@ -978,4 +979,55 @@ n'auront qu'à élargir cet arbitre.
 `SMSG_DUEL_WINNER (0 gagné / 1 fui, gagnant, perdant)` à tous ceux qui voient le perdant : « X a vaincu Y en
 duel ». Le drapeau disparaît, les debuffs que chacun a posés sur l'autre sont retirés, les points de combo sur
 l'adversaire sont perdus et les deux champs reviennent à 0.
+
+## Notes de cours : les champs de bataille
+
+**La file d'attente.** Un maître de guerre a le drapeau `UNIT_NPC_FLAG_BATTLEMASTER` (0x800) et une ligne dans
+`battlemaster_entry` (PNJ → type de champ de bataille). Le choix 12 de son dialogue, ou `CMSG_BATTLEMASTER_HELLO`,
+ouvre la fenêtre : `SMSG_BATTLEFIELD_LIST (pnj, carte, 0, nombre, numéros des parties)`. « Rejoindre », c'est
+`CMSG_BATTLEMASTER_JOIN (pnj, carte, partie, en groupe ?)`. Ensuite, un seul paquet suit le joueur :
+`SMSG_BATTLEFIELD_STATUS (case, carte, 0, numéro, statut, temps…)`, avec le statut 1 en file, 2 invité (80 s pour
+répondre), 3 dans la bataille, et un paquet vide quand c'est fini. Les joueurs sont rangés par tranche de niveau
+(10-19, 20-29…) et par camp. Quand chaque camp a assez de monde (`MinPlayersPerTeam` de `battleground_template`,
+5 pour le Goulet ; `battleground_min_players = 1` dans `config.toml` pour tester seul), une partie est créée.
+`CMSG_BATTLEFIELD_PORT (carte, 1)` entre, `(carte, 0)` quitte la file.
+
+**Une partie, c'est une instance.** La même mécanique que les donjons (étape 28) : une copie de la carte 489 avec
+ses créatures et objets. Les objets liés à un « événement » (`gameobject_battleground` : 0 drapeau de l'Alliance,
+1 drapeau de la Horde, 254 les portes) sont pilotés par `battleground.py`. On arrive au point de départ de son
+camp (`WorldSafeLocs.dbc`). Après 2 minutes de préparation (`battleground_start_delay`, messages à 1 min et
+30 s), les portes s'ouvrent (état 0) et les drapeaux apparaissent.
+
+**Qui peut frapper qui.** Dans la partie, chacun reçoit `UNIT_FLAG_PVP` (0x1000) : le client sait alors qu'il
+peut attaquer les joueurs de l'autre faction. Côté serveur, l'arbitre de l'étape 29 (`duels.can_attack`) dit
+maintenant « en duel l'un contre l'autre, **ou** dans la même partie, dans deux camps différents ». Rien d'autre
+n'a changé dans le combat.
+
+**Les états du monde.** `SMSG_INIT_WORLD_STATES (carte, zone, nombre, [champ, valeur]…)` à l'arrivée, puis
+`SMSG_UPDATE_WORLD_STATE (champ, valeur)` à chaque changement. C'est ce qui affiche le score en haut de l'écran :
+1581/1582 captures, 1601 maximum (3), 1545/1546 état de chaque drapeau (0 base, 1 porté, -1 au sol),
+2338/2339 l'icône « drapeau porté » à côté du score.
+
+**Les drapeaux du Goulet.** Le drapeau ennemi est un objet de type 24 (FLAGSTAND). Le prendre, c'est l'utiliser :
+il disparaît et le porteur reçoit l'aura du drapeau (23333 ou 23335, qui le dessine sur son dos). Le ramener
+dans sa propre salle (déclencheur de zone 3646 Alliance, 3647 Horde) alors que son propre drapeau y est, c'est
+une capture. Les deux drapeaux reviennent 23 s plus tard ; 3 captures donnent la victoire. Si le porteur meurt
+ou part, le drapeau tombe : un objet de type 26 (FLAGDROP) à ses pieds. Un ennemi le reprend, un allié le rend à
+sa base ; si personne n'y touche en 10 s, il revient seul.
+
+**Mort et gardien des esprits.** « Libérer l'esprit » emmène au cimetière de son camp. Le gardien des esprits
+ressuscite tout le monde toutes les 30 secondes, avec toute la vie et le mana ; `SMSG_AREA_SPIRIT_HEALER_TIME`
+affiche le compte à rebours. Simplification : il n'y a toujours pas de fantôme, on attend mort au cimetière.
+
+**Les scores et la fin.** `MSG_PVP_LOG_DATA` (touche H) : pour chaque joueur, coups fatals, victoires honorables
+(le tueur et ses alliés à moins de 40 m), morts, honneur bonus, puis les captures et les drapeaux rendus. À la
+fin : le vainqueur dans `MSG_PVP_LOG_DATA` et des marques d'honneur (3 au camp gagnant, 1 au perdant, par la
+poste si les sacs sont pleins). Le statut annonce 120 000 ms avant la sortie automatique ; tout le monde est
+alors renvoyé là où il avait rejoint la file. `CMSG_LEAVE_BATTLEFIELD` ou les portails de sortie
+(déclencheurs 3669 et 3671) font partir plus tôt. Se déconnecter dans une partie fait revenir au même endroit à
+la prochaine connexion.
+
+**Simplifications.** Pas de points d'honneur ni de rang JcJ, pas de réputation. Le Goulet des Warsong est le seul
+champ de bataille géré : Alterac et le bassin d'Arathi ont leurs maîtres de guerre, mais la file d'attente les
+refuse avec un message.
 

@@ -37,6 +37,8 @@ class GameData:
         self.area_triggers = DBCFile(p / "AreaTrigger.dbc")
         # Zones (etape 29) : ou les duels sont permis (drapeau 0x40), les capitales...
         self.areas = DBCFile(p / "AreaTable.dbc")
+        # Points de depart et cimetieres des champs de bataille (etape 30)
+        self.safe_locs = DBCFile(p / "WorldSafeLocs.dbc")
         # Factions (etape 12) : qui est hostile a qui
         self.faction_templates = DBCFile(p / "FactionTemplate.dbc")
         # Sorts (etape 15) : portee, temps d'incantation, duree
@@ -59,7 +61,16 @@ class GameData:
                 or self.maps.string(map_id, 6) or self.maps.string(map_id, 1))
 
     def instanced_maps(self) -> set[int]:
-        return {r[0] for r in self.maps if r[2] in (self.MAP_INSTANCE, self.MAP_RAID)}
+        """Cartes dont les creatures et objets sont des modeles copies a chaque instance :
+        donjons, raids (etape 28) et champs de bataille (etape 30)."""
+        return {r[0] for r in self.maps if r[2] in (self.MAP_INSTANCE, self.MAP_RAID, self.MAP_BATTLEGROUND)}
+
+    # WorldSafeLocs.dbc : 0 = id, 1 = carte, 2-4 = x y z (points de depart des champs de bataille, cimetieres)
+    def safe_loc(self, loc_id: int):
+        if self.safe_locs.get(loc_id) is None:
+            return None
+        f = self.safe_locs.float
+        return self.safe_locs.uint(loc_id, 1), f(loc_id, 2), f(loc_id, 3), f(loc_id, 4)
 
     # AreaTable.dbc : 0 = id, 1 = carte, 2 = zone parente, 3 = bit d'exploration, 4 = drapeaux, 11+ = noms
     def area_flags(self, area_id: int) -> int | None:

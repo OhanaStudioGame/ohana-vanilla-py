@@ -132,6 +132,7 @@ class WorldSession:
         self.opcode = 0                             # opcode du paquet en cours de traitement
         self.transfer = None                        # teleportation lointaine en cours (etape 28)
         self.duel = None                            # duel en cours ou demande (etape 29, duel.Duel)
+        self.bg_arriving = 0                        # camp, pendant le chargement d'un champ de bataille (etape 30)
         self._last_vis_check = (0.0, None)
         self.handlers = {
             Opcode.CMSG_PING: self.handle_ping,
@@ -184,6 +185,16 @@ class WorldSession:
             Opcode.CMSG_BANKER_ACTIVATE: lambda p: bank.handle_banker_activate(self, p),
             Opcode.CMSG_AREATRIGGER: lambda p: self.server.instances.handle_area_trigger(self, p),
             Opcode.CMSG_DUEL_ACCEPTED: lambda p: self.server.duels.handle_accepted(self, p),
+            Opcode.CMSG_BATTLEMASTER_HELLO: lambda p: self.server.battlegrounds.handle_hello(self, p),
+            Opcode.CMSG_BATTLEFIELD_LIST: lambda p: self.server.battlegrounds.handle_list(self, p),
+            Opcode.CMSG_BATTLEMASTER_JOIN: lambda p: self.server.battlegrounds.handle_join(self, p),
+            Opcode.CMSG_BATTLEFIELD_PORT: lambda p: self.server.battlegrounds.handle_port(self, p),
+            Opcode.CMSG_BATTLEFIELD_STATUS: lambda p: self.server.battlegrounds.handle_status(self, p),
+            Opcode.CMSG_LEAVE_BATTLEFIELD: lambda p: self.server.battlegrounds.handle_leave(self, p),
+            Opcode.MSG_PVP_LOG_DATA: lambda p: self.server.battlegrounds.handle_pvp_log(self, p),
+            Opcode.MSG_BATTLEGROUND_PLAYER_POSITIONS: lambda p: self.server.battlegrounds.handle_positions(self, p),
+            Opcode.CMSG_AREA_SPIRIT_HEALER_QUERY: lambda p: self.server.battlegrounds.handle_spirit_healer(self, p),
+            Opcode.CMSG_AREA_SPIRIT_HEALER_QUEUE: lambda p: self.server.battlegrounds.handle_spirit_healer(self, p),
             Opcode.CMSG_DUEL_CANCELLED: lambda p: self.server.duels.handle_cancelled(self, p),
             Opcode.MSG_MOVE_WORLDPORT_ACK: self.handle_worldport_ack,
             Opcode.CMSG_RESET_INSTANCES: lambda p: self.server.instances.handle_reset_instances(self, p),
@@ -332,6 +343,7 @@ class WorldSession:
         finally:
             if self.player:
                 await trade.cancel(self, trade.TRADE_STATUS_TARGET_LOGOUT, sendback=False)
+                await self.server.battlegrounds.on_logout(self)     # hors de la file / de la partie
                 await self.save_player()
                 self.server.auras.by_unit.pop(self.player.guid, None)     # les auras ne sont pas sauvegardees
                 await self.server.world.remove(self)
@@ -497,6 +509,11 @@ class WorldSession:
         wdb = self.server.world_db
         if self.server.instances.is_instanced(pl.map):        # deconnecte dans un donjon : on retrouve sa copie
             pl.instance = await self.server.instances.login_instance(self, c["instance_id"])
+        elif gd.map_type(pl.map) == gd.MAP_BATTLEGROUND:      # pas de retour dans un champ de bataille
+            start = await wdb.query_one("SELECT map, position_x, position_y, position_z FROM playercreateinfo"
+                                        " WHERE race = %s AND class = %s", (pl.race, pl.cls))
+            if start:
+                pl.map, pl.x, pl.y, pl.z = start["map"], start["position_x"], start["position_y"], start["position_z"]
 
         # 1. La carte et la position : le client lance l'ecran de chargement
         await self.send(Opcode.SMSG_LOGIN_VERIFY_WORLD,
@@ -630,9 +647,15 @@ class WorldSession:
         self.transfer = None
         pl = self.player
         await self.send_self_create()
-        await self.send(Opcode.SMSG_INIT_WORLD_STATES, PacketWriter().uint32(pl.map).uint32(pl.zone).uint16(0).data())
+        # Les etats du monde : le score d'un champ de bataille (etape 30), sinon rien
+        states = self.server.battlegrounds.init_world_states(self)
+        w = PacketWriter().uint32(pl.map).uint32(3277 if states else pl.zone).uint16(len(states))
+        for field_id, value in states:
+            w.uint32(field_id).uint32(value)
+        await self.send(Opcode.SMSG_INIT_WORLD_STATES, w.data())
         self._last_vis_check = (time.monotonic(), (pl.x, pl.y))
         await self.server.world.add(self)
+        await self.server.battlegrounds.on_arrive(self)
         await self.save_player()
         log.info("%s arrive sur %s (%.1f, %.1f, %.1f)", pl.name, self.server.gamedata.map_name(pl.map), pl.x, pl.y, pl.z)
 
@@ -742,6 +765,7 @@ class WorldSession:
         # uint32 0 = deconnexion autorisee, uint8 1 = immediate (pas d'attente de 20 secondes)
         await self.send(Opcode.SMSG_LOGOUT_RESPONSE, struct.pack("<IB", 0, 1))
         await trade.cancel(self, trade.TRADE_STATUS_TARGET_LOGOUT, sendback=False)
+        await self.server.battlegrounds.on_logout(self)
         await self.save_player()
         self.server.auras.by_unit.pop(self.player.guid, None)
         self.casting = None

@@ -28,6 +28,7 @@ from .mail import MailManager
 from .auction import AuctionManager
 from .instances import InstanceManager
 from .duel import DuelManager
+from .battleground import BattleGroundManager
 from .groups import GroupManager
 from .trainers import TrainerData
 from .session import WorldSession
@@ -65,6 +66,7 @@ class WorldServer:
         self.auctions = AuctionManager(self)
         self.instances = InstanceManager(self)
         self.duels = DuelManager(self)
+        self.battlegrounds = BattleGroundManager(self)
 
     def uptime_ms(self) -> int:
         """Horloge du serveur en millisecondes (utilisee dans les paquets de mouvement)."""
@@ -106,6 +108,7 @@ class WorldServer:
         await self.mail.load()
         await self.auctions.load()
         await self.instances.load()
+        await self.battlegrounds.load()
         self.combat.start()
         server = await asyncio.start_server(self.handle_client, host, port)
         log.info("Serveur de monde a l'ecoute sur %s:%d", host, port)
