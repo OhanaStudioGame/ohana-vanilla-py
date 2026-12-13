@@ -175,6 +175,15 @@ class WorldSession:
             Opcode.CMSG_TRAINER_BUY_SPELL: lambda p: trainers.handle_buy_spell(self, p),
             Opcode.CMSG_LEARN_TALENT: lambda p: talents.handle_learn_talent(self, p),
             Opcode.CMSG_FORCE_RUN_SPEED_CHANGE_ACK: lambda p: mounts.handle_speed_ack(self, p),
+            Opcode.CMSG_GROUP_INVITE: lambda p: self.server.groups.handle_invite(self, p),
+            Opcode.CMSG_GROUP_ACCEPT: lambda p: self.server.groups.handle_accept(self, p),
+            Opcode.CMSG_GROUP_DECLINE: lambda p: self.server.groups.handle_decline(self, p),
+            Opcode.CMSG_GROUP_UNINVITE: lambda p: self.server.groups.handle_uninvite(self, p),
+            Opcode.CMSG_GROUP_UNINVITE_GUID: lambda p: self.server.groups.handle_uninvite_guid(self, p),
+            Opcode.CMSG_GROUP_SET_LEADER: lambda p: self.server.groups.handle_set_leader(self, p),
+            Opcode.CMSG_LOOT_METHOD: lambda p: self.server.groups.handle_loot_method(self, p),
+            Opcode.CMSG_GROUP_DISBAND: lambda p: self.server.groups.handle_disband(self, p),
+            Opcode.CMSG_REQUEST_PARTY_MEMBER_STATS: lambda p: self.server.groups.handle_request_stats(self, p),
             Opcode.MSG_TALENT_WIPE_CONFIRM: lambda p: talents.handle_wipe_confirm(self, p),
             Opcode.CMSG_GOSSIP_SELECT_OPTION: lambda p: gossip.handle_gossip_select(self, p),
             Opcode.CMSG_NPC_TEXT_QUERY: lambda p: gossip.handle_npc_text_query(self, p),
@@ -242,6 +251,7 @@ class WorldSession:
                 await self.save_player()
                 self.server.auras.by_unit.pop(self.player.guid, None)     # les auras ne sont pas sauvegardees
                 await self.server.world.remove(self)
+                await self.server.groups.on_logout(self)
             self.writer.close()
             if self.account:
                 log.info("%s s'est deconnecte", self.account)
@@ -495,6 +505,7 @@ class WorldSession:
                  pl.name, gd.race_name(pl.race), gd.class_name(pl.cls), pl.level, pl.map, pl.x, pl.y, pl.z)
         # 9. On rejoint le monde partage : les joueurs proches nous voient, et on les voit
         await self.server.world.add(self)
+        await self.server.groups.on_login(self)                # on revient dans son groupe
         await chat.system_message(self, "Bienvenue sur Ohana Python ! %d joueur(s) en ligne. Tape .aide"
                                   % len(self.server.world.online()))
 
@@ -597,7 +608,7 @@ class WorldSession:
         await self.send(Opcode.SMSG_CREATURE_QUERY_RESPONSE, w.data())
 
     def log_chat(self, msg_type: int, text: str):
-        kind = {0: "dit", 5: "crie", 6: "chuchote", 8: "emote"}.get(msg_type, "?")
+        kind = {0: "dit", 1: "groupe", 5: "crie", 6: "chuchote", 8: "emote"}.get(msg_type, "?")
         log.info("[%s] %s %s : %s", "chat", self.player.name, kind, text)
 
     async def handle_logout_request(self, p: PacketReader):
@@ -607,6 +618,7 @@ class WorldSession:
         self.server.auras.by_unit.pop(self.player.guid, None)
         self.casting = None
         await self.server.world.remove(self)
+        await self.server.groups.on_logout(self)
         log.info("%s quitte le monde", self.player.name)
         self.player = None
         await self.send(Opcode.SMSG_LOGOUT_COMPLETE)

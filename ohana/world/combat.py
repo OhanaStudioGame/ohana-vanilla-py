@@ -175,6 +175,7 @@ class CombatManager:
 
     async def tick(self, now: float, dt: float):
         await self.server.auras.tick(now)                  # degats et soins periodiques, fin des buffs
+        await self.server.groups.tick(now)                 # cadres de groupe des membres eloignes
         for s in self.world.online():
             await self.player_tick(s, now, dt)
         for guid in list(self.active):
@@ -547,10 +548,38 @@ class CombatManager:
         log.info("%s tue %s (reapparition dans %d s)", killer.player.name, self.creature_name(c, killer), c.spawntime)
         tapper = self.world.sessions.get(c.tapper) or killer
         t = self.creatures.templates[c.entry]
-        await tapper.quests.on_kill(c.entry, c.guid)         # « Kobold vermine tue : 3/10 »
+        near = self.server.groups.members_near(tapper, c)   # seul : [tapper] ; en groupe : les membres proches
+        for m in near:
+            await m.quests.on_kill(c.entry, c.guid)        # « Kobold vermine tue : 3/10 »
         from .loot import on_creature_death
-        await on_creature_death(tapper, c)
-        await self.give_xp(tapper, xp_gain(tapper.player.level, c.values.get(F.UNIT_FIELD_LEVEL), t), c.guid)
+        await on_creature_death(tapper, c, near)
+        await self.reward_xp(near, c, t)
+
+    async def reward_xp(self, near: list, c: "Creature", t: dict):
+        """Group::RewardGroupAtKill : l'experience du membre non gris le plus haut, partagee selon les niveaux."""
+        from .groups import xp_group_rate
+        mob_level = c.values.get(F.UNIT_FIELD_LEVEL)
+        alive = [m for m in near if not m.dead]
+        if not alive:
+            return
+        if len(alive) == 1:
+            m = alive[0]
+            await self.give_xp(m, xp_gain(m.player.level, mob_level, t), c.guid)
+            return
+        sum_level = sum(m.player.level for m in alive)
+        top = max(m.player.level for m in alive)
+        not_gray = [m for m in alive if xp_gain(m.player.level, mob_level, t) > 0]
+        if not not_gray:
+            return
+        best = max(not_gray, key=lambda m: m.player.level)
+        xp, rate = xp_gain(best.player.level, mob_level, t), xp_group_rate(len(alive))
+        for m in alive:
+            if m.player.level > best.player.level:
+                continue
+            share = xp * rate * m.player.level / sum_level
+            if best.player.level != top:                 # le plus haut niveau est gris : moitie
+                share = share * 0.5 + 1
+            await self.give_xp(m, int(round(share)), c.guid, rate)
 
     async def respawn(self, c: "Creature"):
         """Le corps disparait et une creature neuve reapparait a sa place (avec un niveau retire au hasard)."""
@@ -591,13 +620,13 @@ class CombatManager:
         log.info("%s ressuscite", s.player.name)
 
     # ------------------------------------------------------------------ experience et niveaux
-    async def give_xp(self, s: "WorldSession", xp: int, victim: int = 0):
+    async def give_xp(self, s: "WorldSession", xp: int, victim: int = 0, group_rate: float = 1.0):
         pl = s.player
         if xp <= 0 or pl.level >= MAX_LEVEL:
             return
         data = struct.pack("<QIB", victim, xp, 0 if victim else 1)
         if victim:
-            data += struct.pack("<If", xp, 1.0)
+            data += struct.pack("<If", xp, group_rate)
         await s.send(Opcode.SMSG_LOG_XPGAIN, data)
         total = pl.values.get(F.PLAYER_XP) + xp
         while pl.level < MAX_LEVEL and total >= pl.values.get(F.PLAYER_NEXT_LEVEL_XP):

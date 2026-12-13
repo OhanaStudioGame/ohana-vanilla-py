@@ -28,7 +28,8 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 16 | Maîtres de classe : apprendre sorts et rangs, conditions des dialogues | ✅ |
 | 17 | Talents : points, arbres, rangs, oubli chez le maître | ✅ |
 | 18 | Montures : compétence Monte, brides, vitesse, descendre de monture | ✅ |
-| 19 | Groupes… | à venir |
+| 19 | Groupes : invitations, liste, chef, cadres de groupe, chat, XP partagée, butin | ✅ |
+| 20 | À choisir (raids, échanges, guildes, donjons…) | à venir |
 
 ## Installation
 
@@ -640,3 +641,36 @@ puis le plus fort ralentissement).
   dans l'eau (interruption 0x80 de l'aura) ou en mourant.
 
 **Commande de test** : `.objet <id> [nombre]` crée un objet dans les sacs (ex. `.objet 5656`, Bride de cheval bai).
+
+## Notes de cours : les groupes
+
+**Inviter.** `/inviter Bob` envoie `CMSG_GROUP_INVITE` (nom). Bob reçoit `SMSG_GROUP_INVITE` (nom de l'inviteur) et
+voit la fenêtre d'invitation ; l'inviteur reçoit `SMSG_PARTY_COMMAND_RESULT` (opération, nom, résultat), que le
+client traduit (« Vous avez invité Bob », « Bob fait déjà partie d'un groupe »…). Comme dans CMaNGOS, le groupe
+n'existe vraiment qu'à la première acceptation (`CMSG_GROUP_ACCEPT`) ; un refus (`CMSG_GROUP_DECLINE`) prévient le
+chef avec `SMSG_GROUP_DECLINE`.
+
+**La liste.** `SMSG_GROUP_LIST` est renvoyée à chaque membre à chaque changement : les *autres* membres (nom, guid,
+en ligne), le guid du chef, puis la méthode de butin et le seuil de qualité. Une liste vide (24 octets à 0) fait
+disparaître les cadres. Quitter (`CMSG_GROUP_DISBAND`), exclure (`CMSG_GROUP_UNINVITE` / `_GUID`), promouvoir
+(`CMSG_GROUP_SET_LEADER` → `SMSG_GROUP_SET_LEADER`) ; un groupe de 2 qui perd un membre est dissous
+(`SMSG_GROUP_DESTROYED`). Si le chef part, le premier membre en ligne prend sa place.
+
+**Les cadres de groupe.** Quand on voit un membre, le client lit ses champs de valeurs comme pour n'importe qui.
+Quand il est loin, le serveur envoie `SMSG_PARTY_MEMBER_STATS` : un masque puis seulement ce qui a changé (état, vie,
+mana, niveau, zone, position sur la carte, buffs). Ici, un tour par seconde, seulement aux membres qui ne le voient
+pas. `CMSG_REQUEST_PARTY_MEMBER_STATS` → `SMSG_PARTY_MEMBER_STATS_FULL` donne tout d'un coup.
+
+**Expérience** (`Group::RewardGroupAtKill`) : membres vivants à moins de 74 m ; xp du membre non gris de plus haut
+niveau × taux de groupe (1 ; 1 ; 1,166 ; 1,3 ; 1,4) × niveau du membre ÷ somme des niveaux (moitié + 1 si le
+plus haut niveau du groupe trouve la créature grise). Chaque membre proche compte la créature pour ses quêtes.
+
+**Butin.** « Chacun pour soi » : tous les membres proches peuvent piller le corps. « Chacun son tour » : le corps
+revient au membre suivant. L'argent est partagé (`SMSG_LOOT_MONEY_NOTIFY`, « Votre part du butin »), le reste de la
+division revient à celui qui pille. Maître du butin, butin de groupe et besoin avant cupidité demandent les jets de
+dés : ils s'affichent mais se comportent pour l'instant comme « chacun pour soi ».
+
+**Chat** : `/g` (type 1, `CHAT_MSG_PARTY`) est envoyé à tous les membres en ligne.
+
+**Simplification** : les groupes vivent en mémoire. On retrouve son groupe après une déconnexion, mais pas après un
+redémarrage du serveur (CMaNGOS les enregistre dans `groups` / `group_member`).

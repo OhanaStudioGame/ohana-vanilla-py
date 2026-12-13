@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from .session import WorldSession
 
 CHAT_MSG_SAY = 0x00
+CHAT_MSG_PARTY = 0x01
 CHAT_MSG_YELL = 0x05
 CHAT_MSG_WHISPER = 0x06
 CHAT_MSG_WHISPER_INFORM = 0x07
@@ -76,6 +77,15 @@ async def handle_messagechat(s: "WorldSession", p: PacketReader):
             packet = chat_packet(msg_type, lang, me.guid, text)
             await world.send_in_range(s, SAY_RANGE if msg_type == CHAT_MSG_SAY else YELL_RANGE,
                                       Opcode.SMSG_MESSAGECHAT, packet)
+        s.log_chat(msg_type, text)
+
+    elif msg_type == CHAT_MSG_PARTY:                     # /g ou /groupe
+        text = read_cstring(p)
+        if not text:
+            return
+        if text.startswith(".") and await handle_command(s, text[1:]):
+            return
+        await s.server.groups.party_chat(s, lang, text)
         s.log_chat(msg_type, text)
 
     elif msg_type == CHAT_MSG_WHISPER:

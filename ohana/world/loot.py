@@ -61,6 +61,7 @@ class Loot:
     owner: int                                   # guid du joueur qui a le droit de piller
     gold: int = 0
     items: list[LootItem] = field(default_factory=list)
+    allowed: set = field(default_factory=set)    # en groupe : tous ceux qui peuvent piller (« chacun pour soi »)
 
     def empty(self) -> bool:
         return not self.gold and all(i.taken for i in self.items)
@@ -140,10 +141,14 @@ class LootGenerator:
 
 
 # ---------------------------------------------------------------------- creature morte
-async def on_creature_death(s: "WorldSession", c: "Creature"):
-    """Appele par le combat quand une creature meurt : on tire le butin du joueur `s`."""
+async def on_creature_death(s: "WorldSession", c: "Creature", near: list | None = None):
+    """Appele par le combat quand une creature meurt : on tire le butin du joueur `s` (ou de son groupe)."""
     t = s.server.world.creatures.templates[c.entry]
-    c.loot = await s.server.loot.generate(s, t, s.player.guid)
+    near = near or [s]
+    owner, allowed = s.server.groups.loot_owners(s, near)
+    owner_s = next((m for m in near if m.player.guid == owner), s)
+    c.loot = await s.server.loot.generate(owner_s, t, owner)
+    c.loot.allowed = allowed
     if not c.loot.empty():
         await set_lootable(s, c, True)
         log.info("Butin de %s : %d pc, %s", c.entry, c.loot.gold, [(i.entry, i.count) for i in c.loot.items])
@@ -158,7 +163,8 @@ async def set_lootable(s: "WorldSession", c: "Creature", on: bool):
 # ---------------------------------------------------------------------- paquets du client
 def lootable_creature(s: "WorldSession", guid: int):
     c = s.server.world.creatures.by_guid.get(guid)
-    if c is None or not c.dead or getattr(c, "loot", None) is None or c.loot.owner != s.player.guid:
+    if c is None or not c.dead or getattr(c, "loot", None) is None or \
+            (c.loot.owner != s.player.guid and s.player.guid not in c.loot.allowed):
         return None
     pl = s.player
     if (c.x - pl.x) ** 2 + (c.y - pl.y) ** 2 + (c.z - pl.z) ** 2 > LOOT_DISTANCE ** 2:
@@ -192,9 +198,19 @@ async def handle_loot_money(s: "WorldSession", p: PacketReader):
     if c is None or not c.loot.gold:
         return
     gold, c.loot.gold = c.loot.gold, 0
-    await s.inventory.modify_money(gold)
+    # En groupe, l'argent est partage entre les membres proches (« Votre part du butin est de... »)
+    sharers = [m for m in s.server.groups.members_near(s, c) if m.player.guid in c.loot.allowed] or [s]
+    if len(sharers) > 1:
+        part = gold // len(sharers)
+        for m in sharers:
+            mine = part + (gold - part * len(sharers) if m is s else 0)   # le reste va a celui qui pille
+            await m.inventory.modify_money(mine)
+            await m.send(Opcode.SMSG_LOOT_MONEY_NOTIFY, struct.pack("<I", mine))
+        log.info("%s partage %d pc en %d", s.player.name, gold, len(sharers))
+    else:
+        await s.inventory.modify_money(gold)
+        log.info("%s ramasse %d pc", s.player.name, gold)
     await s.send(Opcode.SMSG_LOOT_CLEAR_MONEY, b"")
-    log.info("%s ramasse %d pc", s.player.name, gold)
 
 
 async def handle_autostore_loot_item(s: "WorldSession", p: PacketReader):
