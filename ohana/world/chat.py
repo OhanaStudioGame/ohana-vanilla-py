@@ -79,6 +79,15 @@ async def handle_messagechat(s: "WorldSession", p: PacketReader):
                                       Opcode.SMSG_MESSAGECHAT, packet)
         s.log_chat(msg_type, text)
 
+    elif msg_type in (0x02, 0x58):                       # /raid et /avertissement de raid (etape 24)
+        text = read_cstring(p)
+        if not text:
+            return
+        if text.startswith(".") and await handle_command(s, text[1:]):
+            return
+        await s.server.groups.raid_chat(s, msg_type, lang, text)
+        s.log_chat(msg_type, text)
+
     elif msg_type in (0x03, 0x04):                       # /guilde et /officier (etape 23)
         text = read_cstring(p)
         if not text:

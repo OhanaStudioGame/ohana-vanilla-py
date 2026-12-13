@@ -56,6 +56,7 @@ QUEST_REWARDS = 4
 
 # Etat d'une quete pour un joueur (QuestStatus)
 QUEST_STATUS_NONE, QUEST_STATUS_COMPLETE, QUEST_STATUS_INCOMPLETE = 0, 1, 3
+QUEST_FLAGS_RAID = 0x40                     # quete faisable en raid
 # Ce qu'on affiche au-dessus du PNJ (DialogStatus)
 DIALOG_STATUS_NONE, DIALOG_STATUS_UNAVAILABLE, DIALOG_STATUS_CHAT, DIALOG_STATUS_INCOMPLETE = 0, 1, 2, 3
 DIALOG_STATUS_REWARD_REP, DIALOG_STATUS_AVAILABLE, DIALOG_STATUS_REWARD2 = 4, 5, 7
@@ -375,10 +376,13 @@ class QuestLog:
         await self.refresh_givers()
 
     async def on_kill(self, entry: int, guid: int):
+        in_raid = self.s.server.groups.in_raid(self.s)
         for st in list(self.states.values()):
             if st.status != QUEST_STATUS_INCOMPLETE:
                 continue
             q = self.mgr.templates[st.quest]
+            if in_raid and not q["QuestFlags"] & QUEST_FLAGS_RAID:
+                continue                                   # en raid, seules les quetes « de raid » avancent
             for i, need_entry, need in objectives(q)[0]:
                 if need_entry == entry and st.counts[i] < need:
                     st.counts[i] += 1
@@ -391,8 +395,11 @@ class QuestLog:
 
     def needs_item(self, entry: int) -> bool:
         """Pour le butin : un objet de quete ne tombe que si on en a encore besoin."""
+        in_raid = self.s.server.groups.in_raid(self.s)
         for st in self.states.values():
             if st.status == QUEST_STATUS_INCOMPLETE:
+                if in_raid and not self.mgr.templates[st.quest]["QuestFlags"] & QUEST_FLAGS_RAID:
+                    continue                               # en raid : pas d'objet de quete (sauf quete de raid)
                 for _i, e, need in objectives(self.mgr.templates[st.quest])[1]:
                     if e == entry and self.item_count(entry) < need:
                         return True

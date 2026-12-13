@@ -33,7 +33,7 @@ comment fonctionne un serveur comme MaNGOS. Serveur local uniquement, projet d'a
 | 21 | Butin de groupe : jets de dés (besoin, cupidité), besoin avant cupidité, maître du butin | ✅ |
 | 22 | Échanges entre joueurs : objets, argent, double acceptation | ✅ |
 | 23 | Guildes : charte et signatures, rangs et droits, chat /guilde et /officier, liste, tabard | ✅ |
-| 24 | Raids | à venir |
+| 24 | Raids : 40 joueurs, sous-groupes, assistants, /raid et /rw, appel, marqueurs, /roll | ✅ |
 | 25 | Courrier | à venir |
 
 ## Installation
@@ -788,3 +788,35 @@ enregistrer un emblème (`MSG_SAVE_GUILD_EMBLEM`, 10 po).
 
 **Stockage** (SQLite) : `guild`, `guild_rank`, `guild_member`, `petition`, `petition_sign`, comme les tables du
 même nom dans la base `characters` de CMaNGOS.
+
+## Notes de cours : les raids
+
+**Un raid, c'est un groupe avec un drapeau.** Le chef clique « Convertir en raid » (`CMSG_GROUP_RAID_CONVERT`) :
+le premier octet de `SMSG_GROUP_LIST` passe à 1, la limite passe de 5 à 40 joueurs, et chaque membre a désormais
+un sous-groupe (0 à 7, affiché 1 à 8). L'octet de drapeaux de chaque membre dans la liste vaut
+`sous-groupe | 0x80 si assistant`.
+
+**La fenêtre de raid** :
+- glisser un joueur dans un autre sous-groupe : `CMSG_GROUP_CHANGE_SUB_GROUP` (nom, sous-groupe), ou
+  `CMSG_GROUP_SWAP_SUB_GROUP` (deux noms) pour échanger deux joueurs ;
+- nommer un assistant : `CMSG_GROUP_ASSISTANT_LEADER` (guid, 1/0). Chef et assistants peuvent déplacer les gens,
+  lancer l'appel, poser des marqueurs et utiliser /rw.
+
+**Les discussions** : `/raid` (type 2) va à tout le raid ; les messages du chef s'affichent en « Chef de raid »
+(type 0x57). `/rw` (type 0x58, avertissement de raid au centre de l'écran) est réservé au chef et aux assistants.
+`/g` ne parle plus qu'à son propre sous-groupe.
+
+**L'appel** (`MSG_RAID_READY_CHECK`) : vide, c'est le chef qui lance l'appel et tout le monde voit la fenêtre
+« Prêt ? » ; avec un octet (1 prêt, 0 pas prêt), c'est la réponse d'un membre, renvoyée au chef.
+
+**Les marqueurs** (`MSG_RAID_TARGET_UPDATE`) : 8 icônes (étoile, cercle, losange, triangle, lune, carré, croix,
+crâne). 0xFF demande la liste ; sinon (icône, guid) pose un marqueur, et un même monstre n'en porte qu'un.
+Ça marche aussi en groupe normal.
+
+**Bonus de groupe** : `/roll` (`MSG_RANDOM_ROLL`, 1-100 par défaut, montré à tout le groupe) et le « ping » sur la
+mini-carte (`MSG_MINIMAP_PING`).
+
+**Les quêtes en raid** : comme dans CMaNGOS, une créature tuée en raid ne compte que pour les quêtes marquées
+« de raid » (`QuestFlags & 0x40`), et les objets de quête des autres quêtes ne tombent pas.
+
+**Pas encore** : les instances de raid et leurs sauvegardes (`SMSG_RAID_INSTANCE_INFO` répond une liste vide).

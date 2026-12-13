@@ -229,6 +229,15 @@ class WorldSession:
             Opcode.CMSG_GROUP_SET_LEADER: lambda p: self.server.groups.handle_set_leader(self, p),
             Opcode.CMSG_LOOT_METHOD: lambda p: self.server.groups.handle_loot_method(self, p),
             Opcode.CMSG_GROUP_DISBAND: lambda p: self.server.groups.handle_disband(self, p),
+            Opcode.CMSG_GROUP_RAID_CONVERT: lambda p: self.server.groups.handle_raid_convert(self, p),
+            Opcode.CMSG_GROUP_CHANGE_SUB_GROUP: lambda p: self.server.groups.handle_change_subgroup(self, p),
+            Opcode.CMSG_GROUP_SWAP_SUB_GROUP: lambda p: self.server.groups.handle_swap_subgroup(self, p),
+            Opcode.CMSG_GROUP_ASSISTANT_LEADER: lambda p: self.server.groups.handle_assistant(self, p),
+            Opcode.MSG_RAID_READY_CHECK: lambda p: self.server.groups.handle_ready_check(self, p),
+            Opcode.MSG_RAID_TARGET_UPDATE: lambda p: self.server.groups.handle_target_icon(self, p),
+            Opcode.MSG_MINIMAP_PING: lambda p: self.server.groups.handle_minimap_ping(self, p),
+            Opcode.MSG_RANDOM_ROLL: lambda p: self.server.groups.handle_random_roll(self, p),
+            Opcode.CMSG_REQUEST_RAID_INFO: lambda p: self.server.groups.handle_raid_info(self, p),
             Opcode.CMSG_REQUEST_PARTY_MEMBER_STATS: lambda p: self.server.groups.handle_request_stats(self, p),
             Opcode.MSG_TALENT_WIPE_CONFIRM: lambda p: talents.handle_wipe_confirm(self, p),
             Opcode.CMSG_GOSSIP_SELECT_OPTION: lambda p: gossip.handle_gossip_select(self, p),
@@ -657,7 +666,7 @@ class WorldSession:
         await self.send(Opcode.SMSG_CREATURE_QUERY_RESPONSE, w.data())
 
     def log_chat(self, msg_type: int, text: str):
-        kind = {0: "dit", 1: "groupe", 3: "guilde", 4: "officier", 5: "crie", 6: "chuchote", 8: "emote"}.get(msg_type, "?")
+        kind = {0: "dit", 1: "groupe", 2: "raid", 3: "guilde", 0x58: "avertissement", 4: "officier", 5: "crie", 6: "chuchote", 8: "emote"}.get(msg_type, "?")
         log.info("[%s] %s %s : %s", "chat", self.player.name, kind, text)
 
     async def handle_logout_request(self, p: PacketReader):

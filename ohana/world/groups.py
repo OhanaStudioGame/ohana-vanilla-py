@@ -54,6 +54,9 @@ if TYPE_CHECKING:
 log = logging.getLogger("world")
 
 MAX_GROUP_SIZE = 5
+MAX_RAID_SIZE, MAX_RAID_SUBGROUPS, TARGET_ICON_COUNT = 40, 8, 8
+GROUP_FLAG_RAID, MEMBER_FLAG_ASSISTANT = 1, 0x80
+CHAT_MSG_RAID, CHAT_MSG_RAID_LEADER, CHAT_MSG_RAID_WARNING = 0x02, 0x57, 0x58
 REWARD_DISTANCE = 74.0
 PARTY_OP_INVITE, PARTY_OP_LEAVE = 0, 2
 ERR_PARTY_RESULT_OK, ERR_BAD_PLAYER_NAME_S, ERR_TARGET_NOT_IN_GROUP_S, ERR_GROUP_FULL = 0, 1, 2, 3
@@ -88,6 +91,26 @@ class Group:
         self.loot_method, self.looter, self.threshold = 3, 0, 2      # par defaut : butin de groupe, seuil vert
         self.next_looter = 0                           # pour « chacun son tour »
         self.leader_name = leader.player.name
+        # Raid (etape 24)
+        self.raid = False
+        self.subgroup: dict[int, int] = {}             # membre -> sous-groupe 0-7
+        self.assistants: set[int] = set()
+        self.icons = [0] * TARGET_ICON_COUNT            # marqueurs de cible : etoile, cercle, losange...
+
+    def max_size(self) -> int:
+        return MAX_RAID_SIZE if self.raid else MAX_GROUP_SIZE
+
+    def free_subgroup(self) -> int:
+        for sg in range(MAX_RAID_SUBGROUPS if self.raid else 1):
+            if sum(1 for v in self.subgroup.values() if v == sg) < MAX_GROUP_SIZE:
+                return sg
+        return 0
+
+    def flags_of(self, guid: int) -> int:
+        return self.subgroup.get(guid, 0) | (MEMBER_FLAG_ASSISTANT if guid in self.assistants else 0)
+
+    def is_leader_or_assistant(self, guid: int) -> bool:
+        return guid == self.leader or guid in self.assistants
 
     def guids(self) -> list[int]:
         return [g for g, _ in self.members]
@@ -96,7 +119,7 @@ class Group:
         return next((n for g, n in self.members if g == guid), "")
 
     def is_full(self) -> bool:
-        return len(self.members) + (0 if self.created else 1) >= MAX_GROUP_SIZE
+        return len(self.members) + (0 if self.created else 1) >= self.max_size()
 
 
 class GroupManager:
@@ -132,11 +155,11 @@ class GroupManager:
         for m in self.online_members(g):
             me = m.player.guid
             others = [(guid, name) for guid, name in g.members if guid != me]
-            data = struct.pack("<BBI", 0, 0, len(others))
+            data = struct.pack("<BBI", GROUP_FLAG_RAID if g.raid else 0, g.flags_of(me), len(others))
             for guid, name in others:
                 o = self.session(guid)
                 status = MEMBER_STATUS_OFFLINE if o is None or o.player is None else MEMBER_STATUS_ONLINE
-                data += name.encode() + b"\0" + struct.pack("<QBB", guid, status, 0)
+                data += name.encode() + b"\0" + struct.pack("<QBB", guid, status, g.flags_of(guid))
             data += struct.pack("<Q", g.leader)
             if others:
                 looter = g.looter if g.loot_method == 2 else 0
@@ -186,16 +209,18 @@ class GroupManager:
         g = self.drop_invite(me)
         if g is None or me in self.by_member:
             return
-        if len(g.members) >= MAX_GROUP_SIZE:
+        if len(g.members) >= g.max_size():
             return await self.result(s, PARTY_OP_INVITE, "", ERR_GROUP_FULL)
         if not g.created:
             if g.leader in self.by_member:             # le chef est entre dans un autre groupe entre-temps
                 return
             g.created = True
             g.members.append((g.leader, g.leader_name))
+            g.subgroup[g.leader] = 0
             self.by_member[g.leader] = g
             self.pending.pop(g.leader, None)
             log.info("Groupe cree par %s", g.leader_name)
+        g.subgroup[me] = g.free_subgroup()               # en raid : le premier sous-groupe qui a de la place
         g.members.append((me, s.player.name))
         self.by_member[me] = g
         log.info("%s rejoint le groupe de %s (%d membres)", s.player.name, g.name_of(g.leader), len(g.members))
@@ -260,6 +285,8 @@ class GroupManager:
             return await self.disband(g)
         name = g.name_of(guid)
         g.members = [(x, n) for x, n in g.members if x != guid]
+        g.subgroup.pop(guid, None)
+        g.assistants.discard(guid)
         self.by_member.pop(guid, None)
         self.last_stats.pop(guid, None)
         gone = self.session(guid)
@@ -418,7 +445,11 @@ class GroupManager:
         g = self.group_of(s)
         if g is None:
             return await self.result(s, PARTY_OP_INVITE, "", ERR_NOT_IN_GROUP)
-        await self.broadcast(g, Opcode.SMSG_MESSAGECHAT, chat_packet(CHAT_MSG_PARTY, lang, s.player.guid, text))
+        data = chat_packet(CHAT_MSG_PARTY, lang, s.player.guid, text)
+        mine = g.subgroup.get(s.player.guid, 0)
+        for m in self.online_members(g):                # en raid, /g ne parle qu'a son sous-groupe
+            if not g.raid or g.subgroup.get(m.player.guid, 0) == mine:
+                await m.send(Opcode.SMSG_MESSAGECHAT, data)
 
     # ------------------------------------------------------------------ recompenses
     def members_near(self, s: "WorldSession", c) -> list["WorldSession"]:
@@ -439,3 +470,134 @@ class GroupManager:
         if g is None:
             return s.player.guid, {s.player.guid}
         return s.player.guid, {m.player.guid for m in near}     # qui voit quoi : group_loot.slot_type
+
+    # ------------------------------------------------------------------ raids (etape 24)
+    def in_raid(self, s: "WorldSession") -> bool:
+        g = self.group_of(s)
+        return g is not None and g.raid
+
+    async def handle_raid_convert(self, s: "WorldSession", p: PacketReader):
+        """CMSG_GROUP_RAID_CONVERT : « Convertir en raid » (chef seulement, au moins 2 membres)."""
+        g = self.group_of(s)
+        if g is None or g.leader != s.player.guid or g.raid or len(g.members) < 2:
+            return
+        await self.result(s, PARTY_OP_INVITE, "", ERR_PARTY_RESULT_OK)
+        g.raid = True
+        for guid in g.guids():                           # tout le monde dans le sous-groupe 1 pour commencer
+            g.subgroup[guid] = 0
+        await self.send_list(g)
+        log.info("Le groupe de %s devient un raid", g.leader_name)
+
+    async def move_to_subgroup(self, g: Group, guid: int, sg: int):
+        g.subgroup[guid] = sg
+        await self.send_list(g)
+
+    async def handle_change_subgroup(self, s: "WorldSession", p: PacketReader):
+        """CMSG_GROUP_CHANGE_SUB_GROUP (nom, sous-groupe) : glisser-deposer dans la fenetre de raid."""
+        from .chat import read_cstring
+        name, sg = read_cstring(p), p.uint8()
+        g = self.group_of(s)
+        if g is None or not g.raid or sg >= MAX_RAID_SUBGROUPS or not g.is_leader_or_assistant(s.player.guid):
+            return
+        guid = next((x for x, n in g.members if n.lower() == name.lower()), 0)
+        if not guid or sum(1 for v in g.subgroup.values() if v == sg) >= MAX_GROUP_SIZE:
+            return
+        await self.move_to_subgroup(g, guid, sg)
+
+    async def handle_swap_subgroup(self, s: "WorldSession", p: PacketReader):
+        """CMSG_GROUP_SWAP_SUB_GROUP (nom1, nom2) : deux joueurs echangent leur sous-groupe."""
+        from .chat import read_cstring
+        n1, n2 = read_cstring(p), read_cstring(p)
+        g = self.group_of(s)
+        if g is None or not g.raid or not g.is_leader_or_assistant(s.player.guid):
+            return
+        g1 = next((x for x, n in g.members if n.lower() == n1.lower()), 0)
+        g2 = next((x for x, n in g.members if n.lower() == n2.lower()), 0)
+        if not g1 or not g2 or g.subgroup[g1] == g.subgroup[g2]:
+            return
+        g.subgroup[g1], g.subgroup[g2] = g.subgroup[g2], g.subgroup[g1]
+        await self.send_list(g)
+
+    async def handle_assistant(self, s: "WorldSession", p: PacketReader):
+        """CMSG_GROUP_ASSISTANT_LEADER (guid, 0/1) : nommer ou retirer un assistant."""
+        guid, flag = p.uint64(), p.uint8()
+        g = self.group_of(s)
+        if g is None or g.leader != s.player.guid or guid not in g.guids():
+            return
+        if flag:
+            g.assistants.add(guid)
+        else:
+            g.assistants.discard(guid)
+        await self.send_list(g)
+
+    async def handle_ready_check(self, s: "WorldSession", p: PacketReader):
+        """MSG_RAID_READY_CHECK : vide = l'appel du chef ; avec un octet = la reponse d'un membre (1 pret)."""
+        g = self.group_of(s)
+        if g is None:
+            return
+        if not p.remaining():
+            if g.is_leader_or_assistant(s.player.guid):
+                await self.broadcast(g, Opcode.MSG_RAID_READY_CHECK, b"")
+                log.info("%s lance l'appel", s.player.name)
+            return
+        state = p.uint8()
+        leader = self.session(g.leader)
+        if leader is not None and leader.player is not None:
+            await leader.send(Opcode.MSG_RAID_READY_CHECK, struct.pack("<QB", s.player.guid, state))
+
+    async def handle_target_icon(self, s: "WorldSession", p: PacketReader):
+        """MSG_RAID_TARGET_UPDATE : 0xFF = la liste ; sinon (icone, guid) pose un marqueur (chef et assistants)."""
+        g = self.group_of(s)
+        if g is None:
+            return
+        icon = p.uint8()
+        if icon == 0xFF:
+            data = struct.pack("<B", 1) + b"".join(struct.pack("<BQ", i, guid) for i, guid in enumerate(g.icons) if guid)
+            await s.send(Opcode.MSG_RAID_TARGET_UPDATE, data)
+            return
+        if icon >= TARGET_ICON_COUNT or not g.is_leader_or_assistant(s.player.guid):
+            return
+        target = p.uint64()
+        if target:                                       # un meme mob ne porte qu'un marqueur
+            for i, guid in enumerate(g.icons):
+                if guid == target and i != icon:
+                    g.icons[i] = 0
+                    await self.broadcast(g, Opcode.MSG_RAID_TARGET_UPDATE, struct.pack("<BBQ", 0, i, 0))
+        g.icons[icon] = target
+        await self.broadcast(g, Opcode.MSG_RAID_TARGET_UPDATE, struct.pack("<BBQ", 0, icon, target))
+
+    async def raid_chat(self, s: "WorldSession", msg_type: int, lang: int, text: str):
+        """/ra (raid) et /rw (avertissement de raid, au centre de l'ecran : chef et assistants)."""
+        from .chat import chat_packet
+        g = self.group_of(s)
+        if g is None or not g.raid:
+            return await s.send(Opcode.SMSG_RAID_GROUP_ONLY, struct.pack("<II", 0, 0))
+        if msg_type == CHAT_MSG_RAID_WARNING and not g.is_leader_or_assistant(s.player.guid):
+            return
+        if msg_type == CHAT_MSG_RAID and s.player.guid == g.leader:
+            msg_type = CHAT_MSG_RAID_LEADER              # le chef apparait en « Chef de raid »
+        await self.broadcast(g, Opcode.SMSG_MESSAGECHAT, chat_packet(msg_type, lang, s.player.guid, text))
+
+    async def handle_minimap_ping(self, s: "WorldSession", p: PacketReader):
+        """MSG_MINIMAP_PING : un clic sur la mini-carte, montre aux autres membres."""
+        x, y = p.float(), p.float()
+        g = self.group_of(s)
+        if g is not None:
+            await self.broadcast(g, Opcode.MSG_MINIMAP_PING, struct.pack("<Qff", s.player.guid, x, y), skip=s.player.guid)
+
+    async def handle_random_roll(self, s: "WorldSession", p: PacketReader):
+        """MSG_RANDOM_ROLL : /roll (ou /des) — tout le groupe voit le resultat."""
+        import random
+        lo, hi = p.uint32(), p.uint32()
+        if lo > hi or hi > 10000:
+            return
+        data = struct.pack("<IIIQ", lo, hi, random.randint(lo, hi), s.player.guid)
+        g = self.group_of(s)
+        if g is not None:
+            await self.broadcast(g, Opcode.MSG_RANDOM_ROLL, data)
+        else:
+            await s.send(Opcode.MSG_RANDOM_ROLL, data)
+
+    async def handle_raid_info(self, s: "WorldSession", p: PacketReader):
+        """CMSG_REQUEST_RAID_INFO : les instances de raid sauvegardees (pas encore d'instances : liste vide)."""
+        await s.send(Opcode.SMSG_RAID_INSTANCE_INFO, struct.pack("<I", 0))
